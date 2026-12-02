@@ -1,0 +1,18 @@
+[workspace]
+authors = ["Vladimír Ulman ulman@fi.muni.cz>"]
+repository = "https://github.com/xulman/cellpose-CTC-baseline"
+channels = ["conda-forge"]
+name = "cellpose_baseline"
+platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" }]
+version = "0.1.0"
+
+[tasks]
+
+[dependencies]
+python = "3.13.*"
+pytorch-gpu = "*"
+torchvision = "*"
+lazygit = ">=0.66.3,<0.67"
+
+[pypi-dependencies]
+cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
