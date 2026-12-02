@@ -19,3 +19,12 @@ lazygit = ">=0.66.3,<0.67"
 [pypi-dependencies]
 cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
 ngff-zarr = { version = "*", extras = ["remote"] }
+
+[feature.test.dependencies]
+pytest = "*"
+
+[feature.test.tasks]
+test = "pytest -q tests"
+
+[environments]
+test = ["test"]
