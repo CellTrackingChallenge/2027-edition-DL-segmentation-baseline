@@ -12,7 +12,10 @@ version = "0.1.0"
 python = "3.13.*"
 pytorch-gpu = "*"
 torchvision = "*"
+tifffile = "*"
+imagecodecs = "*"
 lazygit = ">=0.66.3,<0.67"
 
 [pypi-dependencies]
 cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
+ngff-zarr = { version = "*", extras = ["remote"] }
