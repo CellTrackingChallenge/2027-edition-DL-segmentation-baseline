@@ -11,6 +11,7 @@ from cellpose_data import (
     tiff_items,
     train,
     validate,
+    xy_planes,
     zarr_items,
 )
 
@@ -213,7 +214,7 @@ def test_train_refuses_3d_items(tmp_path):
         TrainItem("flat", 0, _image, _mask),
         TrainItem("vol", 1, lambda: _image((4, 32, 40)), lambda: _mask((4, 32, 40))),
     ]
-    with pytest.raises(DataError, match=r"2D images only.*1 training item\(s\) are 3D.*vol"):
+    with pytest.raises(DataError, match=r"2D images only.*1 training item\(s\) are 3D.*xy_planes.*vol"):
         train(None, items)  # fails before the model is used
 
 
@@ -276,3 +277,61 @@ def test_train_item_read_error_is_wrapped():
 
     with pytest.raises(DataError, match="Failed to read training item src.*disk gone"):
         TrainItem("src", 0, boom, boom).load()
+
+
+# ------------------------------------------------------------------ xy_planes
+
+
+def _volume_item(raw, mask, source="vol", calls=None):
+    def load(what, array):
+        if calls is not None:
+            calls[what] = calls.get(what, 0) + 1
+        return array.copy()
+
+    return TrainItem(source, 7, lambda: load("raw", raw), lambda: load("mask", mask))
+
+
+def test_xy_planes_slices_volumes_and_keeps_2d_items():
+    raw = (_image((4, 32, 40)) * 4000).astype(np.uint16)
+    mask = np.zeros((4, 32, 40), np.uint16)
+    mask[1], mask[3] = _mask(label=2), _mask(label=5)
+    flat = TrainItem("flat", 0, _image, _mask)
+    planes = xy_planes([flat, _volume_item(raw, mask)], progress=False)
+
+    assert planes[0] is flat
+    assert [p.source for p in planes[1:]] == ["vol [z=1]", "vol [z=3]"]
+    assert all(p.key == 7 for p in planes[1:])
+    images, masks = materialize(planes[1:], progress=False)
+    for z, image, m in zip([1, 3], images, masks):
+        assert image.dtype == np.uint16
+        np.testing.assert_array_equal(image, raw[z])
+        np.testing.assert_array_equal(m, mask[z])
+
+
+def test_xy_planes_reads_each_volume_once_when_loaded_in_order():
+    calls = {}
+    volume = np.stack([_mask(label=z + 1) for z in range(5)])
+    items = [_volume_item(_image((5, 32, 40)), volume, f"v{i}", calls) for i in range(3)]
+    planes = xy_planes(items, progress=False)
+    assert len(planes) == 15
+    materialize(planes, progress=False)
+    # masks: once while slicing and once while loading; raw images: once per volume
+    assert calls == {"mask": 6, "raw": 3}
+
+
+def test_xy_planes_raw_mask_shape_mismatch():
+    plane = xy_planes([_volume_item(_image((3, 32, 40)), np.stack([_mask()] * 2))], progress=False)[0]
+    with pytest.raises(DataError, match=r"vol.*raw image shape \(3, 32, 40\) differs from mask shape \(2, 32, 40\)"):
+        plane.load()
+
+
+def test_xy_planes_on_zarr_series_of_3d(tmp_path):
+    raw = (_image((2, 3, 32, 40)) * 255).astype(np.uint8)
+    lab = np.zeros((2, 3, 32, 40), np.uint16)
+    lab[0, 0], lab[1, 2] = _mask(label=4), _mask(label=8)
+    _write_zarr(tmp_path / "s.zarr", raw, {"seg": lab})
+    planes = xy_planes(zarr_items(tmp_path / "s.zarr", "seg"), progress=False)
+    assert [p.source.rsplit(" ", 1)[-1] for p in planes] == ["[z=0]", "[z=2]"]
+    images, masks = materialize(planes, progress=False)
+    np.testing.assert_array_equal(images[1], raw[1, 2])
+    np.testing.assert_array_equal(masks[1], lab[1, 2])

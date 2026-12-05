@@ -23,7 +23,7 @@ Sources:
     (e.g. `s3://...`, with `storage_options`).
 
 Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
-planes before training. `segment()` takes both 2D and 3D images.
+planes before training, e.g. with `xy_planes(items)`. `segment()` takes both 2D and 3D images.
 """
 
 from __future__ import annotations
@@ -67,6 +67,8 @@ class TrainItem:
         try:
             image = np.asarray(self.load_raw())
             mask = np.asarray(self.load_mask())
+        except DataError:
+            raise
         except Exception as e:
             raise DataError(f"Failed to read training item {self.source}: {e!r}") from e
         return validate(image, mask, self.source)
@@ -252,6 +254,85 @@ def zarr_items(
     ]
 
 
+# --------------------------------------------------------------------------- 3D -> 2D
+
+
+class _LastVolume:
+    """The most recently loaded volume, so that consecutive planes of it are read only once.
+
+    It holds whatever the loader returns: a NumPy volume (tiff) is kept whole, a dask volume
+    (zarr) stays lazy and only the requested plane is read from it.
+    """
+
+    def __init__(self) -> None:
+        self._loader: Callable[[], Any] | None = None
+        self._volume: Any = None
+
+    def get(self, loader: Callable[[], Any]) -> Any:
+        if self._loader is not loader:
+            self._loader, self._volume = None, None  # release the previous volume first
+            self._volume = loader()
+            self._loader = loader
+        return self._volume
+
+
+_last_raw, _last_mask = _LastVolume(), _LastVolume()
+
+
+def _raw_plane(item: TrainItem, z: int, shape: tuple[int, ...]):
+    raw = _last_raw.get(item.load_raw)
+    if tuple(raw.shape) != shape:
+        raise DataError(
+            f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
+            f"from mask shape {shape}"
+        )
+    return raw[z]
+
+
+def _mask_plane(item: TrainItem, z: int):
+    return _last_mask.get(item.load_mask)[z]
+
+
+def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainItem]:
+    """Break 3D items into one 2D item per XY plane; 2D items are passed through unchanged.
+
+    Each 3D mask is read once here to find its annotated planes; planes whose mask is all zero
+    are skipped (as unannotated, the same rule `zarr_items` applies to whole images). The planes
+    stay lazy: loading them in order reads each raw volume only once (each mask volume twice:
+    here and when loading).
+    """
+    planes: list[TrainItem] = []
+    n_volumes = n_skipped = 0
+    for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
+        try:
+            mask = _last_mask.get(item.load_mask)
+            if mask.ndim == 3:
+                annotated = np.flatnonzero(np.asarray((mask != 0).any(axis=(1, 2))))
+        except Exception as e:
+            raise DataError(f"Failed to read the mask of training item {item.source}: {e!r}") from e
+        if mask.ndim != 3:
+            planes.append(item)  # 2D (or invalid: reported when it is loaded)
+            continue
+        n_volumes += 1
+        n_skipped += mask.shape[0] - len(annotated)
+        shape = tuple(mask.shape)
+        planes.extend(
+            TrainItem(
+                source=f"{item.source} [z={z}]",
+                key=item.key,
+                load_raw=functools.partial(_raw_plane, item, int(z), shape),
+                load_mask=functools.partial(_mask_plane, item, int(z)),
+            )
+            for z in annotated
+        )
+    logger.info(
+        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into XY planes, %d unannotated "
+        "plane(s) skipped",
+        len(items), len(planes), n_volumes, n_skipped,
+    )
+    return planes
+
+
 # --------------------------------------------------------------------------- to cellpose
 
 
@@ -310,7 +391,8 @@ def train(
         if volumes:
             raise DataError(
                 f"cellpose trains on 2D images only, but {len(volumes)} {role} item(s) are 3D; "
-                f"break them into 2D planes before training: {_listing(volumes)}"
+                f"break them into 2D planes before training, e.g. with xy_planes(): "
+                f"{_listing(volumes)}"
             )
     return cp_train.train_seg(
         model.net,
