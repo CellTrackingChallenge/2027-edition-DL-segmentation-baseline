@@ -4,8 +4,9 @@ Both sources produce a list of `TrainItem`s: one annotated 2D plane each, loaded
 Downstream code (`materialize`, `train`, `segment`) does not know where an item came from.
 
 Data contract (checked on every load, violations raise `DataError`):
-  - raw image: 2D (Y, X), floating point, finite, every value in [0, 1]; it is used as-is
-    (cellpose's own percentile normalization is always switched off) and cast to float32;
+  - raw image: 2D (Y, X), integer or floating point (finite), in any value range; it is kept
+    in its own dtype and normalized by cellpose itself (by default each image is scaled so that
+    its 1st and 99th intensity percentiles become 0 and 1);
   - mask: 2D (Y, X), integer, non-negative; 0 = background, 1..N = instances;
   - raw and mask have the same shape.
 
@@ -56,7 +57,7 @@ class TrainItem:
     load_mask: Callable[[], Any]
 
     def load(self) -> tuple[np.ndarray, np.ndarray]:
-        """Read and validate; returns (float32 image (Y, X), integer mask (Y, X))."""
+        """Read and validate; returns (image (Y, X), integer mask (Y, X))."""
         try:
             image = np.asarray(self.load_raw())
             mask = np.asarray(self.load_mask())
@@ -71,7 +72,7 @@ def _listing(things: Sequence[Any]) -> str:
 
 
 def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tuple[np.ndarray, np.ndarray]:
-    """Check one raw/mask pair against the data contract; return (float32 image, mask).
+    """Check one raw/mask pair against the data contract; return them unchanged.
 
     Raises `DataError` listing every problem found, not only the first one.
     """
@@ -86,29 +87,16 @@ def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tu
     if image.ndim == 2 and mask.ndim == 2 and image.shape != mask.shape:
         problems.append(f"raw image shape {image.shape} differs from mask shape {mask.shape}")
 
-    if image.dtype.kind != "f":
+    if image.dtype.kind not in "iuf":
         problems.append(
-            f"raw image must be floating point with values in [0, 1] but has dtype {image.dtype}"
-            + (
-                f" (values {image.min()}..{image.max()}); normalize it to [0, 1] before training"
-                if image.size and image.dtype.kind in "iub"
-                else ""
-            )
+            f"raw image must have an integer or floating point dtype but has {image.dtype}"
         )
-    elif image.size:
+    elif image.dtype.kind == "f" and image.size:
         finite = np.isfinite(image)
         if not finite.all():
-            problems.append(f"raw image contains {(~finite).sum()} NaN/inf values")
-        values = image[finite]
-        if values.size:
-            low, high = values.min(), values.max()
-            outside = int(((values < 0) | (values > 1)).sum())
-            if outside:
-                problems.append(
-                    f"raw image values must be in [0, 1] but range over [{low:.6g}, {high:.6g}]; "
-                    f"{outside} of {image.size} pixels ({100 * outside / image.size:.3g}%) are "
-                    "outside"
-                )
+            problems.append(
+                f"raw image contains {(~finite).sum()} NaN/inf values of {image.size} pixels"
+            )
 
     if mask.dtype.kind not in "iu":
         problems.append(f"mask must have an integer dtype (instance labels) but has {mask.dtype}")
@@ -122,7 +110,7 @@ def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tu
             f"  (raw: shape {image.shape}, dtype {image.dtype}; "
             f"mask: shape {mask.shape}, dtype {mask.dtype})"
         )
-    return image.astype(np.float32, copy=False), mask
+    return image, mask
 
 
 # --------------------------------------------------------------------------- TIFF folders
@@ -275,10 +263,10 @@ def materialize(
     return images, masks
 
 
-# arguments that `train` sets itself; passing them would break the no-normalization contract
-# or make cellpose write `*_flows.tif` files next to the inputs
+# arguments that `train` sets itself; the `*_files` ones would make cellpose write
+# `*_flows.tif` files next to the inputs
 _RESERVED_TRAIN_ARGS = (
-    "train_data", "train_labels", "test_data", "test_labels", "normalize",
+    "train_data", "train_labels", "test_data", "test_labels",
     "train_files", "train_labels_files", "test_files", "test_labels_files", "load_files",
 )
 
@@ -291,8 +279,10 @@ def train(
     min_train_masks: int = 5,
     **train_seg_kwargs: Any,
 ):
-    """Train `model` (a `cellpose.models.CellposeModel`) on the items, without normalization.
+    """Train `model` (a `cellpose.models.CellposeModel`) on the items.
 
+    Images are normalized by cellpose's default normalization; pass `normalize` (bool or dict,
+    as cellpose's `train_seg` takes it) to change that, and use the same at inference.
     `min_train_masks`: cellpose drops (with a warning) training planes with fewer instances.
     Other keyword arguments go to `cellpose.train.train_seg` (n_epochs, learning_rate,
     batch_size, save_path, model_name, ...). Returns what `train_seg` returns:
@@ -315,18 +305,19 @@ def train(
         train_labels=train_labels,
         test_data=test_data,
         test_labels=test_labels,
-        normalize=False,
         min_train_masks=min_train_masks,
         **train_seg_kwargs,
     )
 
 
-def segment(model, image: np.ndarray, **eval_kwargs: Any) -> np.ndarray:
-    """Segment one 2D [0, 1] float image without normalization; returns the instance mask."""
-    if "normalize" in eval_kwargs:
-        raise TypeError("segment() always runs without normalization; do not pass `normalize`")
+def segment(model, image: np.ndarray, normalize: bool | dict = True, **eval_kwargs: Any) -> np.ndarray:
+    """Segment one 2D raw image; returns the instance mask.
+
+    `normalize` is passed to cellpose explicitly (cellpose keeps the last value it was given in
+    a module-wide default); it should match what the model was trained with.
+    """
     image = np.asarray(image)
     dummy_mask = np.zeros(image.shape[-2:] if image.ndim >= 2 else (1, 1), np.uint8)
     validate(image, dummy_mask, "image to segment")
-    masks, _flows, _styles = model.eval(image.astype(np.float32, copy=False), normalize=False, **eval_kwargs)
+    masks, _flows, _styles = model.eval(image, normalize=normalize, **eval_kwargs)
     return masks

@@ -29,17 +29,28 @@ def _mask(shape=(32, 40), label=3):
 # ------------------------------------------------------------------ validate
 
 
-def test_validate_accepts_and_casts_to_float32():
-    image, mask = validate(_image().astype(np.float64), _mask())
-    assert image.dtype == np.float32 and mask.dtype == np.uint16
+@pytest.mark.parametrize(
+    "image",
+    [
+        (_image() * 255).astype(np.uint8),
+        (_image() * 60000).astype(np.uint16),
+        (_image() * 1000 - 500).astype(np.int32),
+        _image() * 7.5 - 3,  # float, outside [0, 1]
+        _image().astype(np.float64),
+        np.full((32, 40), 42, np.uint16),  # flat image: cellpose normalizes it to zeros
+    ],
+    ids=lambda a: str(a.dtype),
+)
+def test_validate_accepts_raw_unchanged(image):
+    out, mask = validate(image, _mask())
+    assert out is image and mask.dtype == np.uint16
 
 
 @pytest.mark.parametrize(
     "image, mask, message",
     [
-        ((np.ones((32, 40)) * 255).astype(np.uint8), _mask(), "must be floating point"),
-        (_image() * 2, _mask(), "must be in [0, 1]"),
-        (_image() - 0.5, _mask(), "outside"),
+        (_image() > 0.5, _mask(), "integer or floating point dtype"),
+        (_image().astype(np.complex64), _mask(), "integer or floating point dtype"),
         (np.full((32, 40), np.nan, np.float32), _mask(), "NaN/inf"),
         (_image((3, 32, 40)), _mask(), "must be 2D"),
         (_image(), _mask((32, 41)), "differs from mask shape"),
@@ -55,9 +66,9 @@ def test_validate_rejects(image, mask, message):
 
 def test_validate_reports_all_problems():
     with pytest.raises(DataError) as e:
-        validate(np.zeros((2, 3, 4), np.uint8), np.zeros((5, 5), np.float32))
+        validate(np.zeros((2, 3, 4), bool), np.zeros((5, 5), np.float32))
     text = str(e.value)
-    assert "must be 2D" in text and "floating point" in text and "integer dtype" in text
+    assert "must be 2D" in text and "floating point dtype" in text and "integer dtype" in text
 
 
 # ------------------------------------------------------------------ tiff
@@ -123,9 +134,9 @@ def test_tiff_items_bad_content_fails_on_load(tmp_path):
     raw, masks = tmp_path / "raw", tmp_path / "masks"
     raw.mkdir(), masks.mkdir()
     tifffile.imwrite(raw / "t000.tif", (_image() * 255).astype(np.uint8))
-    tifffile.imwrite(masks / "m000.tif", _mask())
+    tifffile.imwrite(masks / "m000.tif", _mask().astype(np.float32))
     (item,) = tiff_items(raw, masks)
-    with pytest.raises(DataError, match=r"(?s)t000.tif.*floating point"):
+    with pytest.raises(DataError, match=r"(?s)m000.tif.*mask must have an integer dtype"):
         item.load()
 
 
@@ -173,10 +184,18 @@ def test_zarr_items_shape_mismatch_and_empty(tmp_path):
         zarr_items(tmp_path / "b.zarr", "seg")
 
 
-def test_zarr_items_non_float_raw_fails_on_load(tmp_path):
-    _write_zarr(tmp_path / "s.zarr", (_image((1, 32, 40)) * 1000).astype(np.uint16), {"seg": _mask()[None]})
-    (item,) = zarr_items(tmp_path / "s.zarr", "seg")
-    with pytest.raises(DataError, match=r"(?s)\[t=0\].*floating point"):
+def test_zarr_items_integer_raw_kept_and_nan_raw_fails(tmp_path):
+    raw = (_image((2, 32, 40)) * 1000).astype(np.uint16)
+    _write_zarr(tmp_path / "u.zarr", raw, {"seg": np.stack([_mask(), _mask()])})
+    image, _ = zarr_items(tmp_path / "u.zarr", "seg")[1].load()
+    assert image.dtype == np.uint16
+    np.testing.assert_array_equal(image, raw[1])
+
+    bad = _image((1, 32, 40))
+    bad[0, 0, 0] = np.nan
+    _write_zarr(tmp_path / "n.zarr", bad, {"seg": _mask()[None]})
+    (item,) = zarr_items(tmp_path / "n.zarr", "seg")
+    with pytest.raises(DataError, match=r"(?s)\[t=0\].*1 NaN/inf"):
         item.load()
 
 
