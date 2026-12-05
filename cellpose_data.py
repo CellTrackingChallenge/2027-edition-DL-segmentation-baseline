@@ -1,23 +1,29 @@
-"""Common training-data layer for cellpose: 2D TIFF folders and OME-Zarr (tyx) -> NumPy.
+"""Common training-data layer for cellpose: TIFF folders and OME-Zarr -> NumPy, 2D or 3D.
 
-Both sources produce a list of `TrainItem`s: one annotated 2D plane each, loaded lazily.
+Both sources produce a list of `TrainItem`s: one annotated 2D or 3D image each, loaded lazily.
 Downstream code (`materialize`, `train`, `segment`) does not know where an item came from.
 
 Data contract (checked on every load, violations raise `DataError`):
-  - raw image: 2D (Y, X), integer or floating point (finite), in any value range; it is kept
+  - raw image: 2D (Y, X) or 3D (Z, Y, X), integer or floating point (finite), in any value
+    range; it is kept
     in its own dtype and normalized by cellpose itself (by default each image is scaled so that
     its 1st and 99th intensity percentiles become 0 and 1);
-  - mask: 2D (Y, X), integer, non-negative; 0 = background, 1..N = instances;
+  - mask: same dimensionality, integer, non-negative; 0 = background, 1..N = instances;
   - raw and mask have the same shape.
 
 Sources:
-  - `tiff_items(raw_dir, masks_dir)`: two explicitly given folders of 2D tiffs, paired by the
-    last number in each file name (`t005.tif` <-> `man_seg005.tif`). Every mask file yields one
-    item; raw files without a mask are ignored.
-  - `zarr_items(url, labels_name)`: an OME-Zarr image of shape (Y, X) or (N, Y, X) and its label
-    image at `<url>/labels/<labels_name>`. The leading axis just enumerates same-sized 2D planes
-    (whatever its name); planes whose labels are all zero are taken as not annotated and skipped.
-    `url` may be a local path or a remote one (e.g. `s3://...`, with `storage_options`).
+  - `tiff_items(raw_dir, masks_dir)`: two explicitly given folders of tiffs, each tiff one 2D or
+    3D image, paired by the last number in each file name (`t005.tif` <-> `man_seg005.tif`).
+    Every mask file yields one item; raw files without a mask are ignored.
+  - `zarr_items(url, labels_name)`: the full resolution of the first multiscale of an OME-Zarr
+    image, of shape (N, Y, X) for a series of 2D images or (N, Z, Y, X) for a series of 3D
+    images (N = 1 for a single image), and its label image at `<url>/labels/<labels_name>`. The
+    leading axis just enumerates same-sized images (whatever its name); images whose labels are
+    all zero are taken as not annotated and skipped. `url` may be a local path or a remote one
+    (e.g. `s3://...`, with `storage_options`).
+
+Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
+planes before training. `segment()` takes both 2D and 3D images.
 """
 
 from __future__ import annotations
@@ -49,7 +55,7 @@ class DataError(ValueError):
 
 @dataclass(frozen=True)
 class TrainItem:
-    """One annotated 2D plane: a raw image and its instance mask, loaded on demand."""
+    """One annotated 2D or 3D image: a raw image and its instance mask, loaded on demand."""
 
     source: str  # human-readable origin, used in logs and error messages
     key: int  # pairing key: the file-name number (tiff) or the leading-axis index (zarr)
@@ -57,7 +63,7 @@ class TrainItem:
     load_mask: Callable[[], Any]
 
     def load(self) -> tuple[np.ndarray, np.ndarray]:
-        """Read and validate; returns (image (Y, X), integer mask (Y, X))."""
+        """Read and validate; returns (image, integer mask), both (Y, X) or (Z, Y, X)."""
         try:
             image = np.asarray(self.load_raw())
             mask = np.asarray(self.load_mask())
@@ -77,14 +83,14 @@ def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tu
     Raises `DataError` listing every problem found, not only the first one.
     """
     problems: list[str] = []
-    if image.ndim != 2:
+    if image.ndim not in (2, 3):
         problems.append(
-            f"raw image must be 2D (Y, X) but has shape {image.shape}; 3D data and channels must "
-            "be split into 2D planes before training"
+            f"raw image must be 2D (Y, X) or 3D (Z, Y, X) but has shape {image.shape}; "
+            "channels and time series are not supported"
         )
-    if mask.ndim != 2:
-        problems.append(f"mask must be 2D (Y, X) but has shape {mask.shape}")
-    if image.ndim == 2 and mask.ndim == 2 and image.shape != mask.shape:
+    if mask.ndim not in (2, 3):
+        problems.append(f"mask must be 2D (Y, X) or 3D (Z, Y, X) but has shape {mask.shape}")
+    if image.shape != mask.shape and image.ndim in (2, 3) and mask.ndim in (2, 3):
         problems.append(f"raw image shape {image.shape} differs from mask shape {mask.shape}")
 
     if image.dtype.kind not in "iuf":
@@ -193,28 +199,30 @@ def _open_full_resolution(url: str, storage_options: dict | None, role: str):
     return multiscales.images[0]  # level 0 = full resolution
 
 
-def _plane(array, index: int | None):
-    return array if index is None else array[index]
+def _image_at(array, index: int):
+    return array[index]
 
 
 def zarr_items(
     url: str | Path, labels_name: str, storage_options: dict | None = None
 ) -> list[TrainItem]:
-    """One item per annotated plane of an OME-Zarr image and its label image `labels_name`.
+    """One item per annotated image of an OME-Zarr image and its label image `labels_name`.
 
-    The image and its labels must have the same shape, either (Y, X) or (N, Y, X). Planes whose
-    labels are all zero count as not annotated and are skipped (cellpose could not learn from an
-    empty mask anyway).
+    The image and its labels must have the same shape: (N, Y, X) for N 2D images or
+    (N, Z, Y, X) for N 3D images; a single image still comes with N = 1. Images whose labels are
+    all zero count as not annotated and are skipped (cellpose could not learn from an empty mask
+    anyway).
     """
     url = str(url).rstrip("/")
     labels_url = f"{url}/labels/{labels_name}"
     raw = _open_full_resolution(url, storage_options, "raw image")
     labels = _open_full_resolution(labels_url, storage_options, f"labels {labels_name!r}")
 
-    if raw.data.ndim not in (2, 3):
+    if raw.data.ndim not in (3, 4):
         raise DataError(
             f"The raw image at {url} has dims {raw.dims} and shape {raw.data.shape}; expected "
-            "(Y, X) or (N, Y, X) with N enumerating 2D planes"
+            "3 dims (N, Y, X) for a series of 2D images or 4 dims (N, Z, Y, X) for a series of "
+            "3D images, the leading axis enumerating the images (also for a single image, N = 1)"
         )
     if labels.data.shape != raw.data.shape:
         raise DataError(
@@ -222,25 +230,23 @@ def zarr_items(
             f"the raw image at {url} has shape {raw.data.shape} (dims {raw.dims})"
         )
 
-    if raw.data.ndim == 2:
-        indices: list[int | None] = [None] if np.asarray(labels.data.any().compute()) else []
-    else:
-        # one pass over the labels to find the annotated planes
-        annotated = np.asarray((labels.data != 0).any(axis=(1, 2)).compute())
-        indices = [int(i) for i in np.flatnonzero(annotated)]
-        logger.info(
-            "%d of %d planes annotated in %s (axis %r)",
-            len(indices), raw.data.shape[0], labels_url, raw.dims[0],
-        )
+    # one pass over the labels to find the annotated images
+    image_axes = tuple(range(1, labels.data.ndim))
+    annotated = np.asarray((labels.data != 0).any(axis=image_axes).compute())
+    indices = [int(i) for i in np.flatnonzero(annotated)]
+    logger.info(
+        "%d of %d %dD images annotated in %s (axis %r)",
+        len(indices), raw.data.shape[0], raw.data.ndim - 1, labels_url, raw.dims[0],
+    )
     if not indices:
         raise DataError(f"The labels at {labels_url} are all zero: nothing to train on")
 
     return [
         TrainItem(
-            source=f"{url} [{raw.dims[0]}={i}] + labels/{labels_name}" if i is not None else url,
-            key=0 if i is None else i,
-            load_raw=functools.partial(_plane, raw.data, i),
-            load_mask=functools.partial(_plane, labels.data, i),
+            source=f"{url} [{raw.dims[0]}={i}] + labels/{labels_name}",
+            key=i,
+            load_raw=functools.partial(_image_at, raw.data, i),
+            load_mask=functools.partial(_image_at, labels.data, i),
         )
         for i in indices
     ]
@@ -299,6 +305,13 @@ def train(
 
     train_data, train_labels = materialize(train_items)
     test_data, test_labels = materialize(test_items) if test_items else (None, None)
+    for role, items, data in (("training", train_items, train_data), ("test", test_items, test_data)):
+        volumes = [item.source for item, image in zip(items or (), data or ()) if image.ndim != 2]
+        if volumes:
+            raise DataError(
+                f"cellpose trains on 2D images only, but {len(volumes)} {role} item(s) are 3D; "
+                f"break them into 2D planes before training: {_listing(volumes)}"
+            )
     return cp_train.train_seg(
         model.net,
         train_data=train_data,
@@ -311,13 +324,18 @@ def train(
 
 
 def segment(model, image: np.ndarray, normalize: bool | dict = True, **eval_kwargs: Any) -> np.ndarray:
-    """Segment one 2D raw image; returns the instance mask.
+    """Segment one 2D (Y, X) or 3D (Z, Y, X) raw image; returns the instance mask (same shape).
 
     `normalize` is passed to cellpose explicitly (cellpose keeps the last value it was given in
-    a module-wide default); it should match what the model was trained with.
+    a module-wide default); it should match what the model was trained with. A 3D image is
+    segmented with `z_axis=0` and, unless given otherwise, `do_3D=True` (cellpose runs the 2D
+    model on the YX, ZY and ZX planes and combines the flows; pass `anisotropy` for unequal
+    voxel sizes, or `do_3D=False, stitch_threshold=...` to stitch per-plane 2D masks instead).
     """
     image = np.asarray(image)
-    dummy_mask = np.zeros(image.shape[-2:] if image.ndim >= 2 else (1, 1), np.uint8)
-    validate(image, dummy_mask, "image to segment")
+    validate(image, np.zeros(image.shape, np.uint8), "image to segment")
+    if image.ndim == 3:
+        eval_kwargs.setdefault("z_axis", 0)
+        eval_kwargs.setdefault("do_3D", True)
     masks, _flows, _styles = model.eval(image, normalize=normalize, **eval_kwargs)
     return masks

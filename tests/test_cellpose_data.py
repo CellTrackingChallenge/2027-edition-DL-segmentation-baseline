@@ -9,6 +9,7 @@ from cellpose_data import (
     file_number,
     materialize,
     tiff_items,
+    train,
     validate,
     zarr_items,
 )
@@ -52,7 +53,8 @@ def test_validate_accepts_raw_unchanged(image):
         (_image() > 0.5, _mask(), "integer or floating point dtype"),
         (_image().astype(np.complex64), _mask(), "integer or floating point dtype"),
         (np.full((32, 40), np.nan, np.float32), _mask(), "NaN/inf"),
-        (_image((3, 32, 40)), _mask(), "must be 2D"),
+        (_image((2, 3, 32, 40)), _mask((2, 3, 32, 40)), "must be 2D (Y, X) or 3D (Z, Y, X)"),
+        (_image((3, 32, 40)), _mask(), "differs from mask shape"),
         (_image(), _mask((32, 41)), "differs from mask shape"),
         (_image(), _mask().astype(np.float32), "integer dtype"),
         (_image(), -_mask().astype(np.int32), "negative labels"),
@@ -64,11 +66,16 @@ def test_validate_rejects(image, mask, message):
     assert message in str(e.value) and "test-item" in str(e.value)
 
 
+def test_validate_accepts_3d():
+    image, mask = validate(_image((5, 32, 40)), _mask((5, 32, 40)))
+    assert image.shape == mask.shape == (5, 32, 40)
+
+
 def test_validate_reports_all_problems():
     with pytest.raises(DataError) as e:
-        validate(np.zeros((2, 3, 4), bool), np.zeros((5, 5), np.float32))
+        validate(np.zeros((1, 2, 3, 4), bool), np.zeros((5, 5), np.float32))
     text = str(e.value)
-    assert "must be 2D" in text and "floating point dtype" in text and "integer dtype" in text
+    assert "must be 2D (Y, X) or 3D" in text and "floating point dtype" in text and "integer dtype" in text
 
 
 # ------------------------------------------------------------------ tiff
@@ -144,7 +151,7 @@ def test_tiff_items_bad_content_fails_on_load(tmp_path):
 
 
 def _write_zarr(path, raw, labels: dict[str, np.ndarray]):
-    dims = ["y", "x"] if raw.ndim == 2 else ["t", "y", "x"]
+    dims = {2: ["y", "x"], 3: ["t", "y", "x"], 4: ["t", "z", "y", "x"]}[raw.ndim]
     nz.to_ngff_zarr(path, nz.to_multiscales(nz.to_ngff_image(raw, dims=dims)))
     for name, lab in labels.items():
         nz.to_ngff_zarr(path / "labels" / name, nz.to_multiscales(nz.to_ngff_image(lab, dims=dims)))
@@ -162,11 +169,52 @@ def test_zarr_items_skips_unannotated_planes(tmp_path):
     np.testing.assert_array_equal(masks[0], lab[1])
 
 
-def test_zarr_items_single_2d_plane(tmp_path):
-    _write_zarr(tmp_path / "s.zarr", _image(), {"seg": _mask()})
-    (item,) = zarr_items(tmp_path / "s.zarr", "seg")
-    image, mask = item.load()
-    assert image.shape == mask.shape == (32, 40)
+def test_zarr_items_series_of_3d_skips_unannotated(tmp_path):
+    raw = (_image((3, 5, 32, 40)) * 4000).astype(np.uint16)
+    lab = np.zeros((3, 5, 32, 40), np.uint16)
+    lab[0, 2], lab[2, 4] = _mask(label=1), _mask(label=6)  # one annotated plane is enough
+    _write_zarr(tmp_path / "s.zarr", raw, {"seg": lab})
+    items = zarr_items(tmp_path / "s.zarr", "seg")
+    assert [i.key for i in items] == [0, 2]
+    images, masks = materialize(items, progress=False)
+    assert images[1].shape == masks[1].shape == (5, 32, 40)
+    np.testing.assert_array_equal(images[1], raw[2])
+    np.testing.assert_array_equal(masks[1], lab[2])
+
+
+def test_zarr_items_single_images_need_leading_axis(tmp_path):
+    _write_zarr(tmp_path / "one2d.zarr", _image()[None], {"seg": _mask()[None]})
+    (item,) = zarr_items(tmp_path / "one2d.zarr", "seg")
+    assert item.load()[0].shape == (32, 40)
+    _write_zarr(tmp_path / "one3d.zarr", _image((1, 4, 32, 40)), {"seg": np.stack([_mask()] * 4)[None]})
+    (item,) = zarr_items(tmp_path / "one3d.zarr", "seg")
+    assert item.load()[0].shape == (4, 32, 40)
+
+    _write_zarr(tmp_path / "bare.zarr", _image(), {"seg": _mask()})
+    with pytest.raises(DataError, match=r"expected 3 dims \(N, Y, X\).*4 dims \(N, Z, Y, X\)"):
+        zarr_items(tmp_path / "bare.zarr", "seg")
+
+
+def test_tiff_items_3d_and_mixed(tmp_path):
+    raw, masks = tmp_path / "raw", tmp_path / "masks"
+    raw.mkdir(), masks.mkdir()
+    volume = (_image((5, 32, 40)) * 255).astype(np.uint8)
+    tifffile.imwrite(raw / "t000.tif", volume)
+    tifffile.imwrite(masks / "m000.tif", _mask((5, 32, 40)))
+    tifffile.imwrite(raw / "t001.tif", _image())
+    tifffile.imwrite(masks / "m001.tif", _mask())
+    images, labels = materialize(tiff_items(raw, masks), progress=False)
+    assert [i.shape for i in images] == [(5, 32, 40), (32, 40)]
+    np.testing.assert_array_equal(images[0], volume)
+
+
+def test_train_refuses_3d_items(tmp_path):
+    items = [
+        TrainItem("flat", 0, _image, _mask),
+        TrainItem("vol", 1, lambda: _image((4, 32, 40)), lambda: _mask((4, 32, 40))),
+    ]
+    with pytest.raises(DataError, match=r"2D images only.*1 training item\(s\) are 3D.*vol"):
+        train(None, items)  # fails before the model is used
 
 
 def test_zarr_items_unknown_label_lists_available(tmp_path):
