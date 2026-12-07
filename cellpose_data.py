@@ -304,16 +304,16 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
     Each 3D mask is read once here to find its annotated planes; planes whose mask is all zero
     are skipped (as unannotated, the same rule `zarr_items` applies to whole images). Each plane's
     mask is relabelled with `split_disconnected()`, since a cell cut by the plane can fall apart
-    into pieces that would otherwise share a label. The planes stay lazy: loading them in order reads each raw volume only once (each mask volume twice:
-    here and when loading).
+    into pieces that would otherwise share a label. The planes stay lazy: loading them in order
+    reads each raw volume only once (each mask volume twice: here and when loading).
     """
     planes: list[TrainItem] = []
     n_volumes = n_skipped = 0
     for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
         try:
-            mask = _last_mask.get(item.load_mask)
+            mask = np.asarray(item.load_mask())  # read once (a zarr volume is lazy until here)
             if mask.ndim == 3:
-                annotated = np.flatnonzero(np.asarray((mask != 0).any(axis=(1, 2))))
+                annotated = np.flatnonzero((mask != 0).any(axis=(1, 2)))
         except Exception as e:
             raise DataError(f"Failed to read the mask of training item {item.source}: {e!r}") from e
         if mask.ndim != 3:
@@ -443,7 +443,7 @@ def ortho_planes(
     n_volumes = n_empty_crops = 0
     for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
         try:
-            mask = _last_mask.get(item.load_mask)
+            mask = np.asarray(item.load_mask())  # read once (a zarr volume is lazy until here)
             ndim = mask.ndim
         except Exception as e:
             raise DataError(f"Failed to read the mask of training item {item.source}: {e!r}") from e
@@ -455,7 +455,7 @@ def ortho_planes(
         for orientation in orientations:
             axes, plane_axis, rows_are_z = _ORIENTATION_AXES[orientation]
             oriented = mask.transpose(axes)
-            annotated = np.flatnonzero(np.asarray((oriented != 0).any(axis=(1, 2))))
+            annotated = np.flatnonzero((oriented != 0).any(axis=(1, 2)))
             chosen = rng.permutation(annotated)[:planes_per_orientation]
             rows = oriented.shape[1]
             if rows_are_z and anisotropy > 1.0:
@@ -467,7 +467,7 @@ def ortho_planes(
                     y0 = 0 if rows <= crop_size else int(rng.integers(0, rows - crop_size))
                     x0 = 0 if cols <= crop_size else int(rng.integers(0, cols - crop_size))
                     window = (slice(y0, y0 + crop_size), slice(x0, x0 + crop_size))
-                    plane = _crop(_nearest_rows(np.asarray(oriented[index]), rows), window)
+                    plane = _crop(_nearest_rows(oriented[index], rows), window)
                     if not plane.any():
                         n_empty_crops += 1
                         continue
