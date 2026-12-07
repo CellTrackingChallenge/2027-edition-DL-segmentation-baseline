@@ -383,30 +383,25 @@ def split_disconnected(mask: np.ndarray) -> np.ndarray:
     return out.astype(np.uint16) if out.max() <= np.iinfo(np.uint16).max else out.astype(np.uint32)
 
 
-def _crop(plane: np.ndarray, window: tuple[slice, slice] | None) -> np.ndarray:
-    return plane if window is None else plane[window]
-
-
-def _ortho_raw(item: TrainItem, axes, index: int, rows: int, window, shape: tuple[int, ...]):
+def _ortho_raw(item: TrainItem, axes, index: int, rows: int, shape: tuple[int, ...]):
     raw = _last_raw.get(item.load_raw)
     if tuple(raw.shape) != shape:
         raise DataError(
             f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
             f"from mask shape {shape}"
         )
-    return _crop(_linear_rows(np.asarray(raw.transpose(axes)[index]), rows), window)
+    return _linear_rows(np.asarray(raw.transpose(axes)[index]), rows)
 
 
-def _ortho_mask(item: TrainItem, axes, index: int, rows: int, window):
+def _ortho_mask(item: TrainItem, axes, index: int, rows: int):
     mask = np.asarray(_last_mask.get(item.load_mask).transpose(axes)[index])
-    return split_disconnected(_crop(_nearest_rows(mask, rows), window))
+    return split_disconnected(_nearest_rows(mask, rows))
 
 
 def ortho_planes(
     items: Sequence[TrainItem],
     anisotropy: float = 1.0,
     planes_per_orientation: int | None = 10,
-    crop_size: int | None = 512,
     orientations: Sequence[str] = ORIENTATIONS,
     seed: int = 0,
     progress: bool = True,
@@ -417,11 +412,11 @@ def ortho_planes(
       - `planes_per_orientation` planes are picked at random (None: all of them);
       - ZY and ZX planes are upsampled along Z by `anisotropy` (Z voxel size / XY pixel size,
         e.g. 5.0 for 1 um in YX and 5 um in Z): image linearly, mask nearest-neighbour;
-      - a random `crop_size` x `crop_size` window is cut out (None: the whole plane);
       - the mask is relabeled so that each connected piece of a cell is its own instance.
-    2D items are passed through unchanged. Planes are picked only among annotated ones and crops
-    whose mask is empty are dropped (`make_train.py` picks from all planes: it makes images to
-    annotate, here the annotation exists already). `seed` makes the random choices repeatable.
+    2D items are passed through unchanged. Unlike `make_train.py`, planes are picked only among
+    annotated ones (it makes images to annotate, here the annotation exists already), and they
+    are not cropped (cellpose's training cuts its own random crops from every image, every
+    epoch). `seed` makes the random choices repeatable.
     The planes stay lazy; loading them in order reads each raw volume only once.
     """
     if anisotropy < 1.0:
@@ -434,13 +429,11 @@ def ortho_planes(
         raise ValueError(f"orientations must be a non-empty subset of {ORIENTATIONS}, got {orientations}")
     if planes_per_orientation is not None and planes_per_orientation < 1:
         raise ValueError(f"planes_per_orientation must be >= 1 or None, got {planes_per_orientation}")
-    if crop_size is not None and crop_size < 1:
-        raise ValueError(f"crop_size must be >= 1 or None, got {crop_size}")
 
     rng = np.random.default_rng(seed)
     planes: list[TrainItem] = []
     counts = {o: 0 for o in orientations}
-    n_volumes = n_empty_crops = 0
+    n_volumes = 0
     for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
         try:
             mask = np.asarray(item.load_mask())  # read once (a zarr volume is lazy until here)
@@ -460,31 +453,20 @@ def ortho_planes(
             rows = oriented.shape[1]
             if rows_are_z and anisotropy > 1.0:
                 rows = int(anisotropy * rows)  # as make_train.py does
-            cols = oriented.shape[2]
+            counts[orientation] += len(chosen)
             for index in sorted(int(i) for i in chosen):
-                window = None
-                if crop_size is not None:
-                    y0 = 0 if rows <= crop_size else int(rng.integers(0, rows - crop_size))
-                    x0 = 0 if cols <= crop_size else int(rng.integers(0, cols - crop_size))
-                    window = (slice(y0, y0 + crop_size), slice(x0, x0 + crop_size))
-                    plane = _crop(_nearest_rows(oriented[index], rows), window)
-                    if not plane.any():
-                        n_empty_crops += 1
-                        continue
-                counts[orientation] += 1
                 planes.append(
                     TrainItem(
                         source=f"{item.source} [{orientation} {plane_axis}={index}]",
                         key=item.key,
-                        load_raw=functools.partial(_ortho_raw, item, axes, index, rows, window, shape),
-                        load_mask=functools.partial(_ortho_mask, item, axes, index, rows, window),
+                        load_raw=functools.partial(_ortho_raw, item, axes, index, rows, shape),
+                        load_mask=functools.partial(_ortho_mask, item, axes, index, rows),
                     )
                 )
     logger.info(
-        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into %s planes (anisotropy %g, "
-        "crop %s), %d crop(s) without annotation dropped",
+        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into %s planes (anisotropy %g)",
         len(items), len(planes), n_volumes,
-        ", ".join(f"{n} {o}" for o, n in counts.items()), anisotropy, crop_size, n_empty_crops,
+        ", ".join(f"{n} {o}" for o, n in counts.items()), anisotropy,
     )
     return planes
 

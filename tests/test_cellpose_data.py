@@ -542,11 +542,11 @@ def test_split_disconnected():
     assert (out > 0).sum() == (m > 0).sum()
 
 
-def test_ortho_planes_geometry_without_resize_or_crop():
+def test_ortho_planes_geometry_without_resize():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume()
-    planes = ortho_planes([_volume_item(raw, mask)], planes_per_orientation=None, crop_size=None, progress=False)
+    planes = ortho_planes([_volume_item(raw, mask)], planes_per_orientation=None, progress=False)
     by_name = {p.source.split("[")[1].rstrip("]"): p for p in planes}
     # annotated planes only: z 1..4, x 5..24, y 4..15
     assert sorted(by_name) == sorted(
@@ -563,7 +563,7 @@ def test_ortho_planes_anisotropy_upsamples_z_only():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume()
-    planes = ortho_planes([_volume_item(raw, mask)], anisotropy=2.5, crop_size=None, progress=False)
+    planes = ortho_planes([_volume_item(raw, mask)], anisotropy=2.5, progress=False)
     shapes = {p.source.split("[")[1].split()[0]: p.load()[0].shape for p in planes}
     assert shapes == {"YX": (20, 30), "ZY": (15, 20), "ZX": (15, 30)}
     zx = next(p for p in planes if "[ZX" in p.source)
@@ -573,41 +573,42 @@ def test_ortho_planes_anisotropy_upsamples_z_only():
     assert m[:2].max() == 0 and m[3:12].max() > 0 and m[13:].max() == 0
 
 
-def test_ortho_planes_sampling_cropping_and_seed():
+def test_ortho_planes_sampling_and_seed():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume((6, 40, 50))
     mask[:] = 0
     mask[:, 2:38, 2:48] = 3
     item = _volume_item(raw, mask)
-    planes = ortho_planes([item], planes_per_orientation=3, crop_size=16, progress=False)
+    planes = ortho_planes([item], planes_per_orientation=3, progress=False)
     assert [p.source.split("[")[1].split()[0] for p in planes] == ["YX"] * 3 + ["ZY"] * 3 + ["ZX"] * 3
+    shapes = {"YX": (40, 50), "ZY": (6, 40), "ZX": (6, 50)}  # whole planes, not cropped
     for p in planes:
         image, m = p.load()
-        assert image.shape == m.shape and max(image.shape) <= 16 and m.any()
-    again = ortho_planes([item], planes_per_orientation=3, crop_size=16, progress=False)
+        assert image.shape == m.shape == shapes[p.source.split("[")[1].split()[0]] and m.any()
+    again = ortho_planes([item], planes_per_orientation=3, progress=False)
     assert [p.source for p in again] == [p.source for p in planes]
     for a, b in zip(again, planes):
         np.testing.assert_array_equal(a.load()[0], b.load()[0])
 
 
-def test_ortho_planes_drops_empty_crops_and_keeps_2d_items():
+def test_ortho_planes_keeps_2d_items():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume((4, 64, 64))
     mask[:] = 0
-    mask[1, 0:3, 0:3] = 1  # tiny cell in a corner: most random 8x8 crops miss it
+    mask[1, 0:3, 0:3] = 1  # one tiny cell: one annotated YX plane
     flat = TrainItem("flat", 0, _image, _mask)
-    planes = ortho_planes([flat, _volume_item(raw, mask)], orientations=("YX",), crop_size=8, progress=False)
+    planes = ortho_planes([flat, _volume_item(raw, mask)], orientations=("YX",), progress=False)
     assert planes[0] is flat
-    assert all(p.load()[1].any() for p in planes[1:])
+    assert [p.source for p in planes[1:]] == ["vol [YX z=1]"]
 
 
 def test_ortho_planes_raw_mask_shape_mismatch():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume()
-    plane = ortho_planes([_volume_item(raw[:5], mask)], crop_size=None, progress=False)[0]
+    plane = ortho_planes([_volume_item(raw[:5], mask)], progress=False)[0]
     with pytest.raises(DataError, match=r"raw image shape \(5, 20, 30\) differs from mask shape \(6, 20, 30\)"):
         plane.load()
 
@@ -619,7 +620,6 @@ def test_ortho_planes_raw_mask_shape_mismatch():
         ({"orientations": ("XY",)}, "orientations must be"),
         ({"orientations": ()}, "orientations must be"),
         ({"planes_per_orientation": 0}, "planes_per_orientation must be"),
-        ({"crop_size": 0}, "crop_size must be"),
     ],
 )
 def test_ortho_planes_checks_parameters(kwargs, message):
