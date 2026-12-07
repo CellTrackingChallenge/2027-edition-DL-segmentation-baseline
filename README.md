@@ -111,6 +111,69 @@ every volume, nothing resampled or cropped.
 > and everything else, unannotated cells included, as background. `xy_planes()` keeps just
 > the annotated XY planes and skips the rest.
 
+## Example: one training dataset from several sources
+
+Training items are plain Python lists of `TrainItem`s, whatever source they come from, so
+a training dataset can be put together from any number of sources just by concatenating
+the lists. This makes it easy to combine several Cell Tracking Challenge silver truth (ST)
+datasets, local or remote, 2D or 3D, OME-Zarr or TIFF, with your own annotated data
+into one training dataset. Each image is normalized by cellpose on its own, so the
+sources may differ in dtype and intensity range.
+
+Here, the test images are held out from each source separately, so every source is
+represented in the test set. 3D sources are held out as whole volumes and only then cut
+into 2D planes.
+
+```python
+import logging
+
+import numpy as np
+
+from cellpose_data import load_builtin_model, tiff_items, train, xy_planes, zarr_items
+
+logging.basicConfig(level=logging.INFO)  # see what is being done
+
+ctc = "https://s3.cl2.du.cesnet.cz/35b9fef6_a5c7_4724_b7ad_0db97899a356:public/ctc/OME-Zarrs"
+rng = np.random.default_rng(0)
+
+
+def split(items, fraction=0.05, minimum=2):
+    """Hold out `fraction` of the items, but at least `minimum`, for testing."""
+    order = rng.permutation(len(items))
+    n_test = max(minimum, round(fraction * len(items)))
+    return [items[i] for i in sorted(order[n_test:])], [items[i] for i in sorted(order[:n_test])]
+
+
+train_items, test_items = [], []
+
+# several silver truth datasets, 2D ...
+for sample in ["DIC-C2DH-HeLa-train.zarr/sample_01",
+               "DIC-C2DH-HeLa-train.zarr/sample_02",
+               "Fluo-N2DH-GOWT1-train.zarr/sample_01"]:
+    train_part, test_part = split(zarr_items(f"{ctc}/{sample}", "ST"))
+    train_items += train_part
+    test_items += test_part
+
+# ... and 3D: hold out whole volumes, then cut them into 2D planes
+train_part, test_part = split(zarr_items(f"{ctc}/Fluo-N3DH-CHO-train.zarr/sample_01", "ST"))
+train_items += xy_planes(train_part)
+test_items += xy_planes(test_part)
+
+# and your own data: a folder of raw TIFFs and a folder of mask TIFFs
+train_part, test_part = split(tiff_items("/path/to/my/raw", "/path/to/my/masks"))
+train_items += train_part
+test_items += test_part
+
+model = load_builtin_model("cpsam_v2", gpu=0)
+model_file, train_losses, test_losses = train(
+    model, train_items, test_items,
+    gpu=0, n_epochs=100, save_path="models", model_name="combined_ST",
+)
+print("model saved to", model_file)
+```
+
+Every item remembers where it came from (`item.source`), and errors in the data name it.
+
 ## What `cellpose_data.py` offers
 
 - **Training items**, loaded lazily, from either source:
