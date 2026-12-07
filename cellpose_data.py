@@ -24,6 +24,9 @@ Sources:
 
 Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
 planes before training, e.g. with `xy_planes(items)`. `segment()` takes both 2D and 3D images.
+
+Models for `train()` and `segment()`: `load_builtin_model(name)` for an official cellpose model
+(`builtin_model_names()`), `load_model(path)` for a model file, e.g. one saved by `train()`.
 """
 
 from __future__ import annotations
@@ -358,10 +361,8 @@ _RESERVED_TRAIN_ARGS = (
 )
 
 
-def _to_gpu(model, gpu: int | None) -> None:
-    """Move `model` (network and its recorded device) to CUDA card `gpu`; None leaves it as is."""
-    if gpu is None:
-        return
+def _cuda_device(gpu: int):
+    """`torch.device("cuda:<gpu>")` for a zero-based card index, after checking the index."""
     import torch
 
     if isinstance(gpu, bool) or not isinstance(gpu, (int, np.integer)):
@@ -375,7 +376,14 @@ def _to_gpu(model, gpu: int | None) -> None:
             f"gpu={gpu} is out of range: {count} CUDA card(s) visible ({cards}); valid indices "
             f"are 0..{count - 1} (CUDA_VISIBLE_DEVICES, if set, renumbers the visible cards)"
         )
-    device = torch.device(f"cuda:{int(gpu)}")
+    return torch.device(f"cuda:{int(gpu)}")
+
+
+def _to_gpu(model, gpu: int | None) -> None:
+    """Move `model` (network and its recorded device) to CUDA card `gpu`; None leaves it as is."""
+    if gpu is None:
+        return
+    device = _cuda_device(gpu)
     # where the weights really are (cellpose's `model.net.device` reads the same)
     current = next(model.net.parameters()).device
     if current == device and model.device == device:
@@ -385,6 +393,74 @@ def _to_gpu(model, gpu: int | None) -> None:
         model.net.to(device)
     model.device = device  # used by cellpose's eval() for the post-processing
     model.gpu = True
+
+
+class ModelError(ValueError):
+    """A cellpose model that cannot be found or loaded."""
+
+
+def _create_model(pretrained_model: str, gpu: int | None, what: str):
+    import torch
+    from cellpose import models
+
+    device = torch.device("cpu") if gpu is None else _cuda_device(gpu)
+    try:
+        model = models.CellposeModel(pretrained_model=pretrained_model, device=device)
+    except Exception as e:
+        raise ModelError(f"Cannot load {what}: {e!r}") from e
+    logger.info("loaded %s on %s", what, model.device)
+    return model
+
+
+def load_model(path: str | Path, gpu: int | None = 0):
+    """Load a cellpose model from a model file, e.g. one saved by `train()`.
+
+    `path`: the model file itself (`train()` saves to `<save_path>/models/<model_name>`).
+    `gpu`: zero-based index of the CUDA card to load the model onto; None for the CPU.
+    Returns a `cellpose.models.CellposeModel` for `train()` and `segment()`.
+
+    Unlike cellpose, which silently falls back to its default model when the path does not
+    exist, this raises `ModelError`.
+    """
+    path = Path(path).expanduser()
+    if not path.exists():
+        hint = ""
+        if path.parent.is_dir():
+            found = sorted(p.name for p in path.parent.iterdir() if p.is_file())
+            hint = f"; files in {path.parent}: {_listing(found) or 'none'}"
+        raise ModelError(f"The model file {path} does not exist{hint}")
+    if path.is_dir():
+        found = sorted(str(p.relative_to(path)) for p in path.glob("*") if p.is_file())
+        found += sorted(str(p.relative_to(path)) for p in path.glob("models/*") if p.is_file())
+        raise ModelError(
+            f"{path} is a folder, give the model file itself; files in it: "
+            f"{_listing(found) or 'none'}"
+        )
+    return _create_model(str(path.resolve()), gpu, f"the cellpose model {path}")
+
+
+def builtin_model_names() -> list[str]:
+    """Names of the official cellpose models that `load_builtin_model()` accepts."""
+    from cellpose import models
+
+    return list(models.MODEL_NAMES)
+
+
+def load_builtin_model(name: str = "cpsam_v2", gpu: int | None = 0):
+    """Load an official cellpose model by name (see `builtin_model_names()`).
+
+    The weights are downloaded into cellpose's model folder on first use (`~/.cellpose/models`,
+    or `$CELLPOSE_LOCAL_MODELS_PATH`). `gpu`: zero-based index of the CUDA card to load the
+    model onto; None for the CPU. Returns a `cellpose.models.CellposeModel` for `train()` and
+    `segment()`; training starts from these weights and saves a new model file.
+    """
+    names = builtin_model_names()
+    if name not in names:
+        raise ModelError(
+            f"{name!r} is not an official cellpose model; available: {', '.join(names)} "
+            "(use load_model() for a model file)"
+        )
+    return _create_model(name, gpu, f"the official cellpose model {name!r}")
 
 
 def train(

@@ -425,3 +425,72 @@ def test_gpu_fixes_stale_recorded_device_without_moving():
     _to_gpu(model, 0)
     assert model.device == torch.device("cuda:0") and model.gpu is True
     assert next(model.net.parameters()) is weights
+
+
+# ------------------------------------------------------------------ model loading
+
+
+def test_builtin_model_names_come_from_cellpose():
+    from cellpose import models
+    from cellpose_data import builtin_model_names
+
+    assert builtin_model_names() == list(models.MODEL_NAMES) and "cpsam_v2" in builtin_model_names()
+
+
+def test_load_builtin_model_unknown_name_lists_available():
+    from cellpose_data import ModelError, load_builtin_model
+
+    with pytest.raises(ModelError, match=r"'cyto9' is not an official.*available: .*cpsam_v2"):
+        load_builtin_model("cyto9")
+
+
+def test_load_model_missing_path_lists_folder(tmp_path):
+    from cellpose_data import ModelError, load_model
+
+    (tmp_path / "my_model").write_bytes(b"x")
+    with pytest.raises(ModelError, match=r"my_modle does not exist; files in .*: my_model"):
+        load_model(tmp_path / "my_modle")
+
+
+def test_load_model_folder_lists_model_files(tmp_path):
+    from cellpose_data import ModelError, load_model
+
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "run1").write_bytes(b"x")
+    with pytest.raises(ModelError, match=r"is a folder, give the model file itself.*models/run1"):
+        load_model(tmp_path)
+
+
+def test_load_model_not_a_model_file(tmp_path):
+    from cellpose_data import ModelError, load_model
+
+    (tmp_path / "junk").write_bytes(b"not a model")
+    with pytest.raises(ModelError, match=r"Cannot load the cellpose model .*junk"):
+        load_model(tmp_path / "junk", gpu=None)
+
+
+@needs_cuda
+def test_load_model_checks_gpu(tmp_path):
+    from cellpose_data import load_model
+
+    (tmp_path / "m").write_bytes(b"x")
+    with pytest.raises(ValueError, match="out of range"):
+        load_model(tmp_path / "m", gpu=10_000)
+
+
+@needs_cuda
+def test_builtin_model_saved_and_loaded_back(tmp_path):
+    """Loads the cached cpsam_v2 (downloads ~1.2 GB if it is not cached yet)."""
+    import torch
+    from cellpose_data import load_builtin_model, load_model
+
+    last = cuda.device_count() - 1
+    model = load_builtin_model("cpsam_v2", gpu=last)
+    assert model.device == torch.device(f"cuda:{last}")
+    assert next(model.net.parameters()).device == model.device
+    model.net.save_model(str(tmp_path / "copy"))
+    del model
+
+    loaded = load_model(tmp_path / "copy", gpu=last)
+    assert loaded.pretrained_model == str((tmp_path / "copy").resolve())
+    assert loaded.device == torch.device(f"cuda:{last}")
