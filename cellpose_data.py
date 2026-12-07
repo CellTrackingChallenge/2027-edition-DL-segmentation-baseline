@@ -358,11 +358,41 @@ _RESERVED_TRAIN_ARGS = (
 )
 
 
+def _to_gpu(model, gpu: int | None) -> None:
+    """Move `model` (network and its recorded device) to CUDA card `gpu`; None leaves it as is."""
+    if gpu is None:
+        return
+    import torch
+
+    if isinstance(gpu, bool) or not isinstance(gpu, (int, np.integer)):
+        raise TypeError(f"gpu must be a zero-based integer index of a CUDA card, got {gpu!r}")
+    if not torch.cuda.is_available():
+        raise ValueError(f"gpu={gpu} requested, but CUDA is not available to PyTorch here")
+    count = torch.cuda.device_count()
+    if not 0 <= gpu < count:
+        cards = ", ".join(f"{i}: {torch.cuda.get_device_name(i)}" for i in range(count))
+        raise ValueError(
+            f"gpu={gpu} is out of range: {count} CUDA card(s) visible ({cards}); valid indices "
+            f"are 0..{count - 1} (CUDA_VISIBLE_DEVICES, if set, renumbers the visible cards)"
+        )
+    device = torch.device(f"cuda:{int(gpu)}")
+    # where the weights really are (cellpose's `model.net.device` reads the same)
+    current = next(model.net.parameters()).device
+    if current == device and model.device == device:
+        return  # already there
+    if current != device:
+        logger.info("moving the model from %s to %s", current, device)
+        model.net.to(device)
+    model.device = device  # used by cellpose's eval() for the post-processing
+    model.gpu = True
+
+
 def train(
     model,
     train_items: Sequence[TrainItem],
     test_items: Sequence[TrainItem] | None = None,
     *,
+    gpu: int | None = None,
     min_train_masks: int = 5,
     **train_seg_kwargs: Any,
 ):
@@ -370,6 +400,8 @@ def train(
 
     Images are normalized by cellpose's default normalization; pass `normalize` (bool or dict,
     as cellpose's `train_seg` takes it) to change that, and use the same at inference.
+    `gpu`: zero-based index of the CUDA card to train on; the model is moved there (and stays
+    there afterwards). None keeps the device the model was created on.
     `min_train_masks`: cellpose drops (with a warning) training planes with fewer instances.
     Other keyword arguments go to `cellpose.train.train_seg` (n_epochs, learning_rate,
     batch_size, save_path, model_name, ...). Returns what `train_seg` returns:
@@ -380,6 +412,7 @@ def train(
     reserved = sorted(set(train_seg_kwargs) & set(_RESERVED_TRAIN_ARGS))
     if reserved:
         raise TypeError(f"train() sets these arguments itself, do not pass them: {reserved}")
+    _to_gpu(model, gpu)
 
     if train_seg_kwargs.get("save_path") is not None:  # cellpose only creates `<save_path>/models`
         Path(train_seg_kwargs["save_path"]).mkdir(parents=True, exist_ok=True)
@@ -405,7 +438,14 @@ def train(
     )
 
 
-def segment(model, image: np.ndarray, normalize: bool | dict = True, **eval_kwargs: Any) -> np.ndarray:
+def segment(
+    model,
+    image: np.ndarray,
+    normalize: bool | dict = True,
+    *,
+    gpu: int | None = None,
+    **eval_kwargs: Any,
+) -> np.ndarray:
     """Segment one 2D (Y, X) or 3D (Z, Y, X) raw image; returns the instance mask (same shape).
 
     `normalize` is passed to cellpose explicitly (cellpose keeps the last value it was given in
@@ -413,7 +453,10 @@ def segment(model, image: np.ndarray, normalize: bool | dict = True, **eval_kwar
     segmented with `z_axis=0` and, unless given otherwise, `do_3D=True` (cellpose runs the 2D
     model on the YX, ZY and ZX planes and combines the flows; pass `anisotropy` for unequal
     voxel sizes, or `do_3D=False, stitch_threshold=...` to stitch per-plane 2D masks instead).
+    `gpu`: zero-based index of the CUDA card to run on; the model is moved there (and stays
+    there afterwards). None keeps the device the model is on.
     """
+    _to_gpu(model, gpu)
     image = np.asarray(image)
     validate(image, np.zeros(image.shape, np.uint8), "image to segment")
     if image.ndim == 3:

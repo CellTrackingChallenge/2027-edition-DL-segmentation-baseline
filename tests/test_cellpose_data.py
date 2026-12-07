@@ -335,3 +335,93 @@ def test_xy_planes_on_zarr_series_of_3d(tmp_path):
     images, masks = materialize(planes, progress=False)
     np.testing.assert_array_equal(images[1], raw[1, 2])
     np.testing.assert_array_equal(masks[1], lab[1, 2])
+
+
+# ------------------------------------------------------------------ gpu
+
+
+class _FakeModel:
+    """The parts of a CellposeModel that the gpu handling touches."""
+
+    def __init__(self):
+        import torch
+
+        self.net = torch.nn.Linear(2, 2)
+        self.device = torch.device("cpu")
+        self.gpu = False
+
+
+@pytest.mark.parametrize("gpu", [True, 1.0, "1"])
+def test_gpu_must_be_plain_integer(gpu):
+    from cellpose_data import _to_gpu
+
+    with pytest.raises(TypeError, match="zero-based integer"):
+        _to_gpu(_FakeModel(), gpu)
+
+
+def test_gpu_none_leaves_model_alone():
+    from cellpose_data import _to_gpu
+
+    model = _FakeModel()
+    _to_gpu(model, None)
+    assert model.device.type == "cpu" and model.gpu is False
+
+
+cuda = pytest.importorskip("torch").cuda
+needs_cuda = pytest.mark.skipif(not cuda.is_available(), reason="no CUDA card")
+
+
+@needs_cuda
+@pytest.mark.parametrize("gpu", [-1, 10_000])
+def test_gpu_out_of_range_lists_cards(gpu):
+    from cellpose_data import _to_gpu
+
+    with pytest.raises(ValueError, match=r"out of range: \d+ CUDA card\(s\) visible \(0: "):
+        _to_gpu(_FakeModel(), gpu)
+
+
+@needs_cuda
+def test_gpu_moves_network_and_device():
+    from cellpose_data import _to_gpu
+
+    last = cuda.device_count() - 1
+    model = _FakeModel()
+    _to_gpu(model, last)
+    assert str(model.device) == f"cuda:{last}" and model.gpu is True
+    assert next(model.net.parameters()).device == model.device
+
+
+@needs_cuda
+def test_train_and_segment_check_gpu_first():
+    with pytest.raises(ValueError, match="out of range"):
+        train(_FakeModel(), [], gpu=10_000)  # before complaining about the empty item list
+    from cellpose_data import segment
+
+    with pytest.raises(ValueError, match="out of range"):
+        segment(_FakeModel(), _image(), gpu=10_000)
+
+
+@needs_cuda
+def test_gpu_same_card_is_a_no_op(caplog):
+    from cellpose_data import _to_gpu
+
+    model = _FakeModel()
+    _to_gpu(model, 0)
+    weights = next(model.net.parameters())
+    caplog.clear()
+    with caplog.at_level("INFO", logger="cellpose_data"):
+        _to_gpu(model, 0)
+    assert next(model.net.parameters()) is weights and not caplog.records
+
+
+@needs_cuda
+def test_gpu_fixes_stale_recorded_device_without_moving():
+    import torch
+    from cellpose_data import _to_gpu
+
+    model = _FakeModel()
+    model.net.to("cuda:0")  # weights already there, `model.device` still says cpu
+    weights = next(model.net.parameters())
+    _to_gpu(model, 0)
+    assert model.device == torch.device("cuda:0") and model.gpu is True
+    assert next(model.net.parameters()) is weights
