@@ -338,6 +338,38 @@ def test_xy_planes_splits_disconnected_pieces_of_a_cell():
     assert ((m == 0) == (mask[1] == 0)).all()
 
 
+class _LazyVolume:
+    """Stands in for a lazy (dask) zarr volume: counts how often it is read into NumPy."""
+
+    def __init__(self, array, what, calls):
+        self.array, self.what, self.calls = array, what, calls
+
+    def __array__(self, dtype=None, copy=None):
+        self.calls[self.what] = self.calls.get(self.what, 0) + 1
+        return self.array
+
+
+def _lazy_volume_item(raw, mask, source, calls):
+    return TrainItem(source, 0, lambda: _LazyVolume(raw, "raw", calls), lambda: _LazyVolume(mask, "mask", calls))
+
+
+@pytest.mark.parametrize("cut", ["xy", "ortho"])
+def test_lazy_volumes_are_read_once_and_planes_do_not_share_their_memory(cut):
+    from cellpose_data import ortho_planes
+
+    calls = {}
+    volume = np.stack([_mask(label=z + 1) for z in range(5)])
+    items = [_lazy_volume_item(_image((5, 32, 40)), volume, f"v{i}", calls) for i in range(3)]
+    planes = xy_planes(items, progress=False) if cut == "xy" else ortho_planes(items, progress=False)
+    images, masks = materialize(planes, progress=False)
+    # masks: once while slicing and once while loading; raw images: once per volume
+    assert calls == {"mask": 6, "raw": 3}
+    raws = [item.load_raw().array for item in items]
+    for image, m in zip(images, masks):
+        assert not any(np.shares_memory(image, raw) for raw in raws)
+        assert not np.shares_memory(m, volume)
+
+
 def test_xy_planes_raw_mask_shape_mismatch():
     plane = xy_planes([_volume_item(_image((3, 32, 40)), np.stack([_mask()] * 2))], progress=False)[0]
     with pytest.raises(DataError, match=r"vol.*raw image shape \(3, 32, 40\) differs from mask shape \(2, 32, 40\)"):

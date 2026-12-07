@@ -265,18 +265,19 @@ def zarr_items(
 class _LastVolume:
     """The most recently loaded volume, so that consecutive planes of it are read only once.
 
-    It holds whatever the loader returns: a NumPy volume (tiff) is kept whole, a dask volume
-    (zarr) stays lazy and only the requested plane is read from it.
+    The volume is held as NumPy: a lazy (dask) zarr volume is read here, whole and once, rather
+    than once per plane (a plane may need most of the volume's chunks). The plane loaders return
+    copies, never views, so that a loaded plane does not keep its whole volume in memory.
     """
 
     def __init__(self) -> None:
         self._loader: Callable[[], Any] | None = None
-        self._volume: Any = None
+        self._volume: np.ndarray | None = None
 
-    def get(self, loader: Callable[[], Any]) -> Any:
+    def get(self, loader: Callable[[], Any]) -> np.ndarray:
         if self._loader is not loader:
             self._loader, self._volume = None, None  # release the previous volume first
-            self._volume = loader()
+            self._volume = np.asarray(loader())
             self._loader = loader
         return self._volume
 
@@ -291,11 +292,11 @@ def _xy_raw(item: TrainItem, z: int, shape: tuple[int, ...]):
             f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
             f"from mask shape {shape}"
         )
-    return raw[z]
+    return raw[z].copy()
 
 
 def _xy_mask(item: TrainItem, z: int):
-    return split_disconnected(np.asarray(_last_mask.get(item.load_mask)[z]))
+    return split_disconnected(_last_mask.get(item.load_mask)[z])
 
 
 def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainItem]:
@@ -390,11 +391,11 @@ def _ortho_raw(item: TrainItem, axes, index: int, rows: int, shape: tuple[int, .
             f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
             f"from mask shape {shape}"
         )
-    return _linear_rows(np.asarray(raw.transpose(axes)[index]), rows)
+    return _linear_rows(raw.transpose(axes)[index].copy(), rows)
 
 
 def _ortho_mask(item: TrainItem, axes, index: int, rows: int):
-    mask = np.asarray(_last_mask.get(item.load_mask).transpose(axes)[index])
+    mask = _last_mask.get(item.load_mask).transpose(axes)[index]
     return split_disconnected(_nearest_rows(mask, rows))
 
 
