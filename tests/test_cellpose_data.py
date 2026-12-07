@@ -282,6 +282,14 @@ def test_train_item_read_error_is_wrapped():
 # ------------------------------------------------------------------ xy_planes
 
 
+def _assert_same_cells(got, expected):
+    """The same segmentation up to the label values (one-to-one between the labels)."""
+    assert got.shape == expected.shape
+    pairs = np.unique(np.stack([got.ravel(), expected.ravel()]), axis=1)
+    assert len(set(pairs[0])) == len(set(pairs[1])) == pairs.shape[1]
+    assert ((got == 0) == (expected == 0)).all()
+
+
 def _volume_item(raw, mask, source="vol", calls=None):
     def load(what, array):
         if calls is not None:
@@ -305,7 +313,7 @@ def test_xy_planes_slices_volumes_and_keeps_2d_items():
     for z, image, m in zip([1, 3], images, masks):
         assert image.dtype == np.uint16
         np.testing.assert_array_equal(image, raw[z])
-        np.testing.assert_array_equal(m, mask[z])
+        _assert_same_cells(m, mask[z])
 
 
 def test_xy_planes_reads_each_volume_once_when_loaded_in_order():
@@ -317,6 +325,17 @@ def test_xy_planes_reads_each_volume_once_when_loaded_in_order():
     materialize(planes, progress=False)
     # masks: once while slicing and once while loading; raw images: once per volume
     assert calls == {"mask": 6, "raw": 3}
+
+
+def test_xy_planes_splits_disconnected_pieces_of_a_cell():
+    mask = np.zeros((2, 32, 40), np.uint16)
+    mask[1, 2:6, 2:6] = mask[1, 20:25, 20:30] = 4  # one cell cut into two pieces by the plane
+    mask[1, 2:6, 6:9] = 9  # a different cell touching the first piece
+    [plane] = xy_planes([_volume_item(_image((2, 32, 40)), mask)], progress=False)
+    _, m = plane.load()
+    assert len(np.unique(m)) - 1 == 3
+    assert m[3, 3] != m[22, 22] and m[3, 7] not in (m[3, 3], m[22, 22])
+    assert ((m == 0) == (mask[1] == 0)).all()
 
 
 def test_xy_planes_raw_mask_shape_mismatch():
@@ -334,7 +353,7 @@ def test_xy_planes_on_zarr_series_of_3d(tmp_path):
     assert [p.source.rsplit(" ", 1)[-1] for p in planes] == ["[z=0]", "[z=2]"]
     images, masks = materialize(planes, progress=False)
     np.testing.assert_array_equal(images[1], raw[1, 2])
-    np.testing.assert_array_equal(masks[1], lab[1, 2])
+    _assert_same_cells(masks[1], lab[1, 2])
 
 
 # ------------------------------------------------------------------ gpu

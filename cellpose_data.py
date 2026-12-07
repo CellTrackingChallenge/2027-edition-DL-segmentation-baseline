@@ -295,15 +295,16 @@ def _raw_plane(item: TrainItem, z: int, shape: tuple[int, ...]):
 
 
 def _mask_plane(item: TrainItem, z: int):
-    return _last_mask.get(item.load_mask)[z]
+    return split_disconnected(np.asarray(_last_mask.get(item.load_mask)[z]))
 
 
 def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainItem]:
     """Break 3D items into one 2D item per XY plane; 2D items are passed through unchanged.
 
     Each 3D mask is read once here to find its annotated planes; planes whose mask is all zero
-    are skipped (as unannotated, the same rule `zarr_items` applies to whole images). The planes
-    stay lazy: loading them in order reads each raw volume only once (each mask volume twice:
+    are skipped (as unannotated, the same rule `zarr_items` applies to whole images). Each plane's
+    mask is relabelled with `split_disconnected()`, since a cell cut by the plane can fall apart
+    into pieces that would otherwise share a label. The planes stay lazy: loading them in order reads each raw volume only once (each mask volume twice:
     here and when loading).
     """
     planes: list[TrainItem] = []
