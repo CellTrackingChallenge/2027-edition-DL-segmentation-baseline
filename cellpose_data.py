@@ -284,7 +284,7 @@ class _LastVolume:
 _last_raw, _last_mask = _LastVolume(), _LastVolume()
 
 
-def _raw_plane(item: TrainItem, z: int, shape: tuple[int, ...]):
+def _xy_raw(item: TrainItem, z: int, shape: tuple[int, ...]):
     raw = _last_raw.get(item.load_raw)
     if tuple(raw.shape) != shape:
         raise DataError(
@@ -294,7 +294,7 @@ def _raw_plane(item: TrainItem, z: int, shape: tuple[int, ...]):
     return raw[z]
 
 
-def _mask_plane(item: TrainItem, z: int):
+def _xy_mask(item: TrainItem, z: int):
     return split_disconnected(np.asarray(_last_mask.get(item.load_mask)[z]))
 
 
@@ -326,8 +326,8 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
             TrainItem(
                 source=f"{item.source} [z={z}]",
                 key=item.key,
-                load_raw=functools.partial(_raw_plane, item, int(z), shape),
-                load_mask=functools.partial(_mask_plane, item, int(z)),
+                load_raw=functools.partial(_xy_raw, item, int(z), shape),
+                load_mask=functools.partial(_xy_mask, item, int(z)),
             )
             for z in annotated
         )
