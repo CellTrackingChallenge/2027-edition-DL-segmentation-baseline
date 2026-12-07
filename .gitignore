@@ -3,3 +3,6 @@
 !.pixi/config.toml
 __pycache__/
 .pytest_cache/
+
+# trained models (large files)
+models/
