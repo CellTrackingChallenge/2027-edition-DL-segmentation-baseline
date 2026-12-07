@@ -364,6 +364,9 @@ def test_lazy_volumes_are_read_once_and_planes_do_not_share_their_memory(cut):
     images, masks = materialize(planes, progress=False)
     # masks: once while slicing and once while loading; raw images: once per volume
     assert calls == {"mask": 6, "raw": 3}
+    import cellpose_data
+
+    assert cellpose_data._last_raw._volume is None and cellpose_data._last_mask._volume is None
     raws = [item.load_raw().array for item in items]
     for image, m in zip(images, masks):
         assert not any(np.shares_memory(image, raw) for raw in raws)

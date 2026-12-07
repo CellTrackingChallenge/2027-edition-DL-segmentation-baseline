@@ -281,6 +281,10 @@ class _LastVolume:
             self._loader = loader
         return self._volume
 
+    def clear(self) -> None:
+        """Forget the cached volume, freeing its memory."""
+        self._loader, self._volume = None, None
+
 
 _last_raw, _last_mask = _LastVolume(), _LastVolume()
 
@@ -478,14 +482,22 @@ def ortho_planes(
 def materialize(
     items: Sequence[TrainItem], progress: bool = True
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Load and validate all items: (images, masks) as cellpose's `train_seg` takes them."""
+    """Load and validate all items: (images, masks) as cellpose's `train_seg` takes them.
+
+    Afterwards, the volumes that the planes of `xy_planes`/`ortho_planes` were cut from are no
+    longer held in memory.
+    """
     if not items:
         raise DataError("No training items given")
     images, masks = [], []
-    for item in tqdm(items, desc="loading", unit="plane", disable=not progress):
-        image, mask = item.load()
-        images.append(image)
-        masks.append(mask)
+    try:
+        for item in tqdm(items, desc="loading", unit="plane", disable=not progress):
+            image, mask = item.load()
+            images.append(image)
+            masks.append(mask)
+    finally:  # loading done (or failed): free the last volumes the plane loaders cached
+        _last_raw.clear()
+        _last_mask.clear()
     return images, masks
 
 
