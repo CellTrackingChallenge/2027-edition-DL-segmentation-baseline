@@ -494,3 +494,117 @@ def test_builtin_model_saved_and_loaded_back(tmp_path):
     loaded = load_model(tmp_path / "copy", gpu=last)
     assert loaded.pretrained_model == str((tmp_path / "copy").resolve())
     assert loaded.device == torch.device(f"cuda:{last}")
+
+
+# ------------------------------------------------------------------ ortho_planes
+
+
+def _coded_volume(shape=(6, 20, 30)):
+    """Raw volume whose voxel value encodes its (z, y, x) position; mask covering a box."""
+    z, y, x = np.indices(shape)
+    raw = (z * 10_000 + y * 100 + x).astype(np.float32)
+    mask = np.zeros(shape, np.uint16)
+    mask[1:5, 4:16, 5:25] = 9
+    return raw, mask
+
+
+def test_split_disconnected():
+    from cellpose_data import split_disconnected
+
+    m = np.zeros((10, 10), np.uint16)
+    m[0:2, 0:2] = 5
+    m[6:8, 6:8] = 5  # same label, separate piece
+    m[2, 2] = 5  # diagonal neighbour of the first piece: 8-connected, stays with it
+    m[0:2, 2:4] = 7  # touches label 5, but is a different cell
+    out = split_disconnected(m)
+    assert len(np.unique(out)) - 1 == 3
+    assert out[0, 0] == out[2, 2] != out[6, 6]
+    assert out[0, 2] not in (out[0, 0], out[6, 6])
+    assert (out > 0).sum() == (m > 0).sum()
+
+
+def test_ortho_planes_geometry_without_resize_or_crop():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume()
+    planes = ortho_planes([_volume_item(raw, mask)], planes_per_orientation=None, crop_size=None, progress=False)
+    by_name = {p.source.split("[")[1].rstrip("]"): p for p in planes}
+    # annotated planes only: z 1..4, x 5..24, y 4..15
+    assert sorted(by_name) == sorted(
+        [f"YX z={i}" for i in range(1, 5)] + [f"ZY x={i}" for i in range(5, 25)] + [f"ZX y={i}" for i in range(4, 16)]
+    )
+    np.testing.assert_array_equal(by_name["YX z=2"].load()[0], raw[2])
+    np.testing.assert_array_equal(by_name["ZY x=7"].load()[0], raw[:, :, 7])  # rows Z, cols Y
+    np.testing.assert_array_equal(by_name["ZX y=10"].load()[0], raw[:, 10, :])  # rows Z, cols X
+    image, m = by_name["ZX y=10"].load()
+    assert image.shape == m.shape == (6, 30) and set(np.unique(m)) == {0, 1}
+
+
+def test_ortho_planes_anisotropy_upsamples_z_only():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume()
+    planes = ortho_planes([_volume_item(raw, mask)], anisotropy=2.5, crop_size=None, progress=False)
+    shapes = {p.source.split("[")[1].split()[0]: p.load()[0].shape for p in planes}
+    assert shapes == {"YX": (20, 30), "ZY": (15, 20), "ZX": (15, 30)}
+    zx = next(p for p in planes if "[ZX" in p.source)
+    image, m = zx.load()
+    assert image.dtype == np.float32 and m.shape == image.shape
+    # nearest-neighbour mask: rows of the 6 original z-planes repeated, z=1..4 covered
+    assert m[:2].max() == 0 and m[3:12].max() > 0 and m[13:].max() == 0
+
+
+def test_ortho_planes_sampling_cropping_and_seed():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume((6, 40, 50))
+    mask[:] = 0
+    mask[:, 2:38, 2:48] = 3
+    item = _volume_item(raw, mask)
+    planes = ortho_planes([item], planes_per_orientation=3, crop_size=16, progress=False)
+    assert [p.source.split("[")[1].split()[0] for p in planes] == ["YX"] * 3 + ["ZY"] * 3 + ["ZX"] * 3
+    for p in planes:
+        image, m = p.load()
+        assert image.shape == m.shape and max(image.shape) <= 16 and m.any()
+    again = ortho_planes([item], planes_per_orientation=3, crop_size=16, progress=False)
+    assert [p.source for p in again] == [p.source for p in planes]
+    for a, b in zip(again, planes):
+        np.testing.assert_array_equal(a.load()[0], b.load()[0])
+
+
+def test_ortho_planes_drops_empty_crops_and_keeps_2d_items():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume((4, 64, 64))
+    mask[:] = 0
+    mask[1, 0:3, 0:3] = 1  # tiny cell in a corner: most random 8x8 crops miss it
+    flat = TrainItem("flat", 0, _image, _mask)
+    planes = ortho_planes([flat, _volume_item(raw, mask)], orientations=("YX",), crop_size=8, progress=False)
+    assert planes[0] is flat
+    assert all(p.load()[1].any() for p in planes[1:])
+
+
+def test_ortho_planes_raw_mask_shape_mismatch():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume()
+    plane = ortho_planes([_volume_item(raw[:5], mask)], crop_size=None, progress=False)[0]
+    with pytest.raises(DataError, match=r"raw image shape \(5, 20, 30\) differs from mask shape \(6, 20, 30\)"):
+        plane.load()
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"anisotropy": 0.5}, "anisotropy must be >= 1.0"),
+        ({"orientations": ("XY",)}, "orientations must be"),
+        ({"orientations": ()}, "orientations must be"),
+        ({"planes_per_orientation": 0}, "planes_per_orientation must be"),
+        ({"crop_size": 0}, "crop_size must be"),
+    ],
+)
+def test_ortho_planes_checks_parameters(kwargs, message):
+    from cellpose_data import ortho_planes
+
+    with pytest.raises(ValueError, match=message):
+        ortho_planes([], **kwargs)

@@ -23,7 +23,9 @@ Sources:
     (e.g. `s3://...`, with `storage_options`).
 
 Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
-planes before training, e.g. with `xy_planes(items)`. `segment()` takes both 2D and 3D images.
+planes before training, e.g. with `xy_planes(items)`, or `ortho_planes(items)` that prepares
+YX, ZY and ZX planes as cellpose's GUI tool `make_train.py` does. `segment()` takes both 2D and
+3D images.
 
 Models for `train()` and `segment()`: `load_builtin_model(name)` for an official cellpose model
 (`builtin_model_names()`), `load_model(path)` for a model file, e.g. one saved by `train()`.
@@ -336,6 +338,163 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
     return planes
 
 
+# --------------------------------------------------------------------------- 3D -> YX, ZY, ZX
+
+ORIENTATIONS = ("YX", "ZY", "ZX")
+# for each orientation: axes order turning a (Z, Y, X) volume into (planes, rows, cols), the
+# name of the axis along which the planes are taken, and whether the rows are Z (so get the
+# anisotropy upsampling); the same transpositions as cellpose's `gui/make_train.py`
+_ORIENTATION_AXES = {"YX": ((0, 1, 2), "z", False), "ZY": ((2, 0, 1), "x", True), "ZX": ((1, 0, 2), "y", True)}
+
+
+def _nearest_rows(mask_plane: np.ndarray, rows: int) -> np.ndarray:
+    """Nearest-neighbour resize of a 2D label plane along its rows (any integer dtype)."""
+    old = mask_plane.shape[0]
+    if rows == old:
+        return mask_plane
+    src = np.minimum(((np.arange(rows) + 0.5) * old / rows).astype(np.intp), old - 1)
+    return mask_plane[src]
+
+
+def _linear_rows(image_plane: np.ndarray, rows: int) -> np.ndarray:
+    """Linear resize of a 2D image plane along its rows, as cellpose does (OpenCV)."""
+    if rows == image_plane.shape[0]:
+        return image_plane
+    from cellpose.transforms import resize_safe
+
+    if image_plane.dtype not in (np.uint8, np.uint16, np.int16, np.uint32, np.float32, np.float64):
+        image_plane = image_plane.astype(np.float32)  # dtypes OpenCV cannot resize
+    resized = resize_safe(np.ascontiguousarray(image_plane), rows, image_plane.shape[1])
+    return resized[..., 0] if resized.ndim == 3 else resized
+
+
+def split_disconnected(mask: np.ndarray) -> np.ndarray:
+    """Give every 8-connected piece of every label its own label (as skimage's `label()` does).
+
+    A cell cut by a plane can fall apart into separate pieces; cellpose computes one flow field
+    per label, so the pieces must not share a label. Returns labels 1..N, background 0.
+    """
+    from scipy import ndimage
+
+    out = np.zeros(mask.shape, np.uint32)
+    structure = np.ones((3,) * mask.ndim, bool)
+    next_label = 1
+    for value, box in enumerate(ndimage.find_objects(mask), start=1):
+        if box is None:
+            continue
+        pieces, n = ndimage.label(mask[box] == value, structure=structure)
+        target = out[box]
+        target[pieces > 0] = pieces[pieces > 0] + (next_label - 1)
+        next_label += n
+    return out.astype(np.uint16) if next_label <= np.iinfo(np.uint16).max else out
+
+
+def _crop(plane: np.ndarray, window: tuple[slice, slice] | None) -> np.ndarray:
+    return plane if window is None else plane[window]
+
+
+def _ortho_raw(item: TrainItem, axes, index: int, rows: int, window, shape: tuple[int, ...]):
+    raw = _last_raw.get(item.load_raw)
+    if tuple(raw.shape) != shape:
+        raise DataError(
+            f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
+            f"from mask shape {shape}"
+        )
+    return _crop(_linear_rows(np.asarray(raw.transpose(axes)[index]), rows), window)
+
+
+def _ortho_mask(item: TrainItem, axes, index: int, rows: int, window):
+    mask = np.asarray(_last_mask.get(item.load_mask).transpose(axes)[index])
+    return split_disconnected(_crop(_nearest_rows(mask, rows), window))
+
+
+def ortho_planes(
+    items: Sequence[TrainItem],
+    anisotropy: float = 1.0,
+    planes_per_orientation: int | None = 10,
+    crop_size: int | None = 512,
+    orientations: Sequence[str] = ORIENTATIONS,
+    seed: int = 0,
+    progress: bool = True,
+) -> list[TrainItem]:
+    """Break 3D items into 2D YX, ZY and ZX planes, as cellpose's GUI tool `make_train.py` does.
+
+    For every 3D item and orientation (see `ORIENTATIONS`):
+      - `planes_per_orientation` planes are picked at random (None: all of them);
+      - ZY and ZX planes are upsampled along Z by `anisotropy` (Z voxel size / XY pixel size,
+        e.g. 5.0 for 1 um in YX and 5 um in Z): image linearly, mask nearest-neighbour;
+      - a random `crop_size` x `crop_size` window is cut out (None: the whole plane);
+      - the mask is relabeled so that each connected piece of a cell is its own instance.
+    2D items are passed through unchanged. Planes are picked only among annotated ones and crops
+    whose mask is empty are dropped (`make_train.py` picks from all planes: it makes images to
+    annotate, here the annotation exists already). `seed` makes the random choices repeatable.
+    The planes stay lazy; loading them in order reads each raw volume only once.
+    """
+    if anisotropy < 1.0:
+        raise ValueError(
+            f"anisotropy must be >= 1.0 (Z voxel size / XY pixel size), got {anisotropy}; "
+            "cellpose only upsamples Z"
+        )
+    unknown = [o for o in orientations if o not in _ORIENTATION_AXES]
+    if unknown or not orientations:
+        raise ValueError(f"orientations must be a non-empty subset of {ORIENTATIONS}, got {orientations}")
+    if planes_per_orientation is not None and planes_per_orientation < 1:
+        raise ValueError(f"planes_per_orientation must be >= 1 or None, got {planes_per_orientation}")
+    if crop_size is not None and crop_size < 1:
+        raise ValueError(f"crop_size must be >= 1 or None, got {crop_size}")
+
+    rng = np.random.default_rng(seed)
+    planes: list[TrainItem] = []
+    counts = {o: 0 for o in orientations}
+    n_volumes = n_empty_crops = 0
+    for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
+        try:
+            mask = _last_mask.get(item.load_mask)
+            ndim = mask.ndim
+        except Exception as e:
+            raise DataError(f"Failed to read the mask of training item {item.source}: {e!r}") from e
+        if ndim != 3:
+            planes.append(item)  # 2D (or invalid: reported when it is loaded)
+            continue
+        n_volumes += 1
+        shape = tuple(mask.shape)
+        for orientation in orientations:
+            axes, plane_axis, rows_are_z = _ORIENTATION_AXES[orientation]
+            oriented = mask.transpose(axes)
+            annotated = np.flatnonzero(np.asarray((oriented != 0).any(axis=(1, 2))))
+            chosen = rng.permutation(annotated)[:planes_per_orientation]
+            rows = oriented.shape[1]
+            if rows_are_z and anisotropy > 1.0:
+                rows = int(anisotropy * rows)  # as make_train.py does
+            cols = oriented.shape[2]
+            for index in sorted(int(i) for i in chosen):
+                window = None
+                if crop_size is not None:
+                    y0 = 0 if rows <= crop_size else int(rng.integers(0, rows - crop_size))
+                    x0 = 0 if cols <= crop_size else int(rng.integers(0, cols - crop_size))
+                    window = (slice(y0, y0 + crop_size), slice(x0, x0 + crop_size))
+                    plane = _crop(_nearest_rows(np.asarray(oriented[index]), rows), window)
+                    if not plane.any():
+                        n_empty_crops += 1
+                        continue
+                counts[orientation] += 1
+                planes.append(
+                    TrainItem(
+                        source=f"{item.source} [{orientation} {plane_axis}={index}]",
+                        key=item.key,
+                        load_raw=functools.partial(_ortho_raw, item, axes, index, rows, window, shape),
+                        load_mask=functools.partial(_ortho_mask, item, axes, index, rows, window),
+                    )
+                )
+    logger.info(
+        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into %s planes (anisotropy %g, "
+        "crop %s), %d crop(s) without annotation dropped",
+        len(items), len(planes), n_volumes,
+        ", ".join(f"{n} {o}" for o, n in counts.items()), anisotropy, crop_size, n_empty_crops,
+    )
+    return planes
+
+
 # --------------------------------------------------------------------------- to cellpose
 
 
@@ -500,7 +659,8 @@ def train(
         if volumes:
             raise DataError(
                 f"cellpose trains on 2D images only, but {len(volumes)} {role} item(s) are 3D; "
-                f"break them into 2D planes before training, e.g. with xy_planes(): "
+                f"break them into 2D planes before training, e.g. with xy_planes() or "
+                f"ortho_planes(): "
                 f"{_listing(volumes)}"
             )
     return cp_train.train_seg(
