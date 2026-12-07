@@ -91,6 +91,7 @@ model = load_builtin_model("cpsam_v2", gpu=0)
 model_file, train_losses, test_losses = train(
     model, train_items, test_items,
     gpu=0, n_epochs=100, save_path="models", model_name="CHO_ST",
+    min_train_masks=1,  # planes of a few cells are common here; cellpose's default (5) drops most
 )
 print("model saved to", model_file)
 
@@ -102,6 +103,13 @@ print(f"{test_volumes[0].source}: {masks.max()} cells found, {len(np.unique(trut
 
 `xy_planes()` is the simpler alternative to `ortho_planes()`: every annotated XY plane of
 every volume, nothing resampled or cropped.
+
+> **Note:** `xy_planes()` may be the better choice for the Cell Tracking Challenge GT
+> (gold truth) data. Most of its 3D datasets are annotated in only a few XY planes, so full
+> or reasonable ZY and ZX planes are practically impossible to get from them: there, a
+> ZY/ZX plane would show the annotated cells only as thin stripes in the few annotated rows,
+> and everything else, unannotated cells included, as background. `xy_planes()` keeps just
+> the annotated XY planes and skips the rest.
 
 ## What `cellpose_data.py` offers
 
