@@ -1,0 +1,123 @@
+# cellpose-CTC-baseline
+
+Training and running [cellpose](https://github.com/MouseLand/cellpose) v4 (cellpose-SAM)
+on Cell Tracking Challenge data, read either from folders of TIFFs or from OME-Zarrs
+(local or remote, e.g. on S3).
+
+## Setup
+
+```bash
+pixi install            # Python, PyTorch with CUDA, cellpose from GitHub, ngff-zarr, ...
+pixi run -e test test   # the unit tests
+```
+
+Run the examples below with `pixi run python <script>.py`, from this folder (so that
+`cellpose_data.py` is importable).
+
+## Example: 2D data (DIC-C2DH-HeLa)
+
+The image is a series of 2D images (`tyx`), and the masks are its labels image `ST`.
+5% of the annotated images, but at least two, are held out as the test set.
+
+```python
+import logging
+
+import numpy as np
+
+from cellpose_data import load_builtin_model, segment, train, zarr_items
+
+logging.basicConfig(level=logging.INFO)  # see what is being done
+
+url = ("https://s3.cl2.du.cesnet.cz/35b9fef6_a5c7_4724_b7ad_0db97899a356:public"
+       "/ctc/OME-Zarrs/DIC-C2DH-HeLa-train.zarr/sample_01")
+items = zarr_items(url, "ST")  # one item per annotated 2D image; nothing is downloaded yet
+
+# hold out 5% of the images, but at least two, for testing
+rng = np.random.default_rng(0)
+order = rng.permutation(len(items))
+n_test = max(2, round(0.05 * len(items)))
+test_items = [items[i] for i in sorted(order[:n_test])]
+train_items = [items[i] for i in sorted(order[n_test:])]
+
+model = load_builtin_model("cpsam_v2", gpu=0)  # start from the official cellpose-SAM weights
+model_file, train_losses, test_losses = train(
+    model, train_items, test_items,
+    gpu=0, n_epochs=100, save_path="models", model_name="HeLa_ST",
+)
+print("model saved to", model_file)
+
+# segment one of the test images with the trained model
+image, truth = test_items[0].load()
+masks = segment(model, image, gpu=0)
+print(f"{test_items[0].source}: {masks.max()} cells found, {len(np.unique(truth)) - 1} annotated")
+```
+
+## Example: 3D data (Fluo-N3DH-CHO)
+
+The image is a series of 3D images (`tzyx`). cellpose trains on 2D images only, so each
+volume is cut into 2D planes the way cellpose's GUI tool `make_train.py` does it (see
+`ortho_planes()`): YX planes, and ZY and ZX planes stretched along Z by the anisotropy
+(Z voxel size / XY pixel size, read here from the OME-Zarr metadata). The test volumes
+are held out *before* the cutting, so no plane of a test volume is trained on.
+
+```python
+import logging
+
+import numpy as np
+from ngff_zarr import from_ngff_zarr
+
+from cellpose_data import load_builtin_model, ortho_planes, segment, train, zarr_items
+
+logging.basicConfig(level=logging.INFO)  # see what is being done
+
+url = ("https://s3.cl2.du.cesnet.cz/35b9fef6_a5c7_4724_b7ad_0db97899a356:public"
+       "/ctc/OME-Zarrs/Fluo-N3DH-CHO-train.zarr/sample_02")
+items = zarr_items(url, "ST")  # one item per annotated 3D image
+
+scale = from_ngff_zarr(url).images[0].scale  # voxel size, e.g. {'t': 9.5, 'z': 1.0, 'y': 0.202, 'x': 0.202}
+anisotropy = scale["z"] / scale["y"]
+
+# hold out 5% of the volumes, but at least two, for testing
+rng = np.random.default_rng(0)
+order = rng.permutation(len(items))
+n_test = max(2, round(0.05 * len(items)))
+test_volumes = [items[i] for i in sorted(order[:n_test])]
+train_volumes = [items[i] for i in sorted(order[n_test:])]
+
+train_items = ortho_planes(train_volumes, anisotropy=anisotropy)
+test_items = ortho_planes(test_volumes, anisotropy=anisotropy)
+
+model = load_builtin_model("cpsam_v2", gpu=0)
+model_file, train_losses, test_losses = train(
+    model, train_items, test_items,
+    gpu=0, n_epochs=100, save_path="models", model_name="CHO_ST",
+)
+print("model saved to", model_file)
+
+# segment a whole test volume in 3D with the trained model
+volume, truth = test_volumes[0].load()
+masks = segment(model, volume, gpu=0, anisotropy=anisotropy)
+print(f"{test_volumes[0].source}: {masks.max()} cells found, {len(np.unique(truth)) - 1} annotated")
+```
+
+`xy_planes()` is the simpler alternative to `ortho_planes()`: every annotated XY plane of
+every volume, nothing resampled or cropped.
+
+## What `cellpose_data.py` offers
+
+- **Training items**, loaded lazily, from either source:
+  - `tiff_items(raw_dir, masks_dir)`: a folder of raw TIFFs and a folder of mask TIFFs,
+    paired by the last number in the file names (e.g. `t013.tif` and `man_seg013.tif`);
+  - `zarr_items(url, labels_name, storage_options=None)`: an OME-Zarr image of shape
+    `(N, Y, X)` or `(N, Z, Y, X)` (the first axis just indexes the images) and one of its
+    labels images.
+
+  Each image is 2D or 3D, in its own dtype and value range; cellpose normalizes it.
+- **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, anisotropy, ...)`.
+- **Models:** `load_builtin_model(name)` (see `builtin_model_names()`) and `load_model(path)`.
+- **Training and segmentation:** `train(model, train_items, test_items, gpu=..., **train_seg_kwargs)`
+  and `segment(model, image, gpu=..., **eval_kwargs)`. `gpu` is the zero-based CUDA card
+  index (`None` keeps the model where it is).
+
+Problems in the data raise a `DataError` that names the offending image, problems with
+models a `ModelError`.
