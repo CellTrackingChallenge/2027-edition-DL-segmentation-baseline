@@ -111,6 +111,51 @@ every volume, nothing resampled or cropped.
 > and everything else, unannotated cells included, as background. `xy_planes()` keeps just
 > the annotated XY planes and skips the rest.
 
+## Example: 3D data cut into XY planes only (Fluo-N3DH-CHO)
+
+The same dataset as above, but each volume is cut with `xy_planes()`: one 2D item per
+annotated XY plane, in full size, nothing resampled or cropped. The anisotropy is then
+needed only for segmenting in 3D. Again, the test volumes are held out before the cutting.
+
+```python
+import logging
+
+import numpy as np
+from ngff_zarr import from_ngff_zarr
+
+from cellpose_data import load_builtin_model, segment, train, xy_planes, zarr_items
+
+logging.basicConfig(level=logging.INFO)  # see what is being done
+
+url = ("https://s3.cl2.du.cesnet.cz/35b9fef6_a5c7_4724_b7ad_0db97899a356:public"
+       "/ctc/OME-Zarrs/Fluo-N3DH-CHO-train.zarr/sample_02")
+items = zarr_items(url, "ST")  # one item per annotated 3D image
+
+# hold out 5% of the volumes, but at least two, for testing
+rng = np.random.default_rng(0)
+order = rng.permutation(len(items))
+n_test = max(2, round(0.05 * len(items)))
+test_volumes = [items[i] for i in sorted(order[:n_test])]
+train_volumes = [items[i] for i in sorted(order[n_test:])]
+
+train_items = xy_planes(train_volumes)  # unannotated planes are skipped
+test_items = xy_planes(test_volumes)
+
+model = load_builtin_model("cpsam_v2", gpu=0)
+model_file, train_losses, test_losses = train(
+    model, train_items, test_items,
+    gpu=0, n_epochs=100, save_path="models", model_name="CHO_ST_xy",
+)
+print("model saved to", model_file)
+
+# segment a whole test volume in 3D with the trained model
+scale = from_ngff_zarr(url).images[0].scale  # voxel size, e.g. {'t': 9.5, 'z': 1.0, 'y': 0.202, 'x': 0.202}
+anisotropy = scale["z"] / scale["y"]
+volume, truth = test_volumes[0].load()
+masks = segment(model, volume, gpu=0, anisotropy=anisotropy)
+print(f"{test_volumes[0].source}: {masks.max()} cells found, {len(np.unique(truth)) - 1} annotated")
+```
+
 ## Example: one training dataset from several sources
 
 Training items are plain Python lists of `TrainItem`s, whatever source they come from, so
