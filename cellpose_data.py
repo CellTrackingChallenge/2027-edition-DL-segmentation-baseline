@@ -370,24 +370,17 @@ def _linear_rows(image_plane: np.ndarray, rows: int) -> np.ndarray:
 
 
 def split_disconnected(mask: np.ndarray) -> np.ndarray:
-    """Give every 8-connected piece of every label its own label (as skimage's `label()` does).
+    """Give every 8-connected piece of every label its own label (skimage's `label()`, as
+    cellpose's `make_train.py` does).
 
     A cell cut by a plane can fall apart into separate pieces; cellpose computes one flow field
-    per label, so the pieces must not share a label. Returns labels 1..N, background 0.
+    per label, so the pieces must not share a label. Touching pixels of different labels stay
+    apart. Returns labels 1..N, background 0, as uint16 (uint32 if there are more labels).
     """
-    from scipy import ndimage
+    from skimage.measure import label
 
-    out = np.zeros(mask.shape, np.uint32)
-    structure = np.ones((3,) * mask.ndim, bool)
-    next_label = 1
-    for value, box in enumerate(ndimage.find_objects(mask), start=1):
-        if box is None:
-            continue
-        pieces, n = ndimage.label(mask[box] == value, structure=structure)
-        target = out[box]
-        target[pieces > 0] = pieces[pieces > 0] + (next_label - 1)
-        next_label += n
-    return out.astype(np.uint16) if next_label <= np.iinfo(np.uint16).max else out
+    out = label(mask, background=0, connectivity=mask.ndim)
+    return out.astype(np.uint16) if out.max() <= np.iinfo(np.uint16).max else out.astype(np.uint32)
 
 
 def _crop(plane: np.ndarray, window: tuple[slice, slice] | None) -> np.ndarray:
