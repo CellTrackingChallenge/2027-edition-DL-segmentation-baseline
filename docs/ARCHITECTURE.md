@@ -116,8 +116,8 @@ Each function works in two phases:
 > - `split_disconnected(mask)` (scikit-image's `label()`, as `make_train.py` uses it):
 >   a cell cut by a plane can fall apart into pieces; cellpose computes one flow field
 >   per label, so every piece gets its own label. Both functions apply it to every plane.
-> - `_linear_rows()` stretches an image plane along its rows with cellpose's own
->   resize (OpenCV, linear), casting dtypes OpenCV cannot handle to float32.
+> - `_linear_rows()` stretches an image plane along its rows with OpenCV's linear
+>   interpolation, as cellpose resizes, casting dtypes OpenCV cannot handle to float32.
 > - `_nearest_rows()` stretches a mask plane with exact nearest-neighbour row picking in
 >   NumPy, so labels of any integer dtype stay labels.
 

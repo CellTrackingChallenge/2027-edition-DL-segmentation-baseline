@@ -29,6 +29,9 @@ YX, ZY and ZX planes as cellpose's GUI tool `make_train.py` does. `segment()` ta
 
 Models for `train()` and `segment()`: `load_builtin_model(name)` for an official cellpose model
 (`builtin_model_names()`), `load_model(path)` for a model file, e.g. one saved by `train()`.
+
+Loading and preparing the data needs neither cellpose nor PyTorch (the pixi environment
+`data`); the models, `train()` and `segment()` do, and say so if they are missing.
 """
 
 from __future__ import annotations
@@ -363,15 +366,15 @@ def _nearest_rows(mask_plane: np.ndarray, rows: int) -> np.ndarray:
 
 
 def _linear_rows(image_plane: np.ndarray, rows: int) -> np.ndarray:
-    """Linear resize of a 2D image plane along its rows, as cellpose does (OpenCV)."""
+    """Linear resize of a 2D image plane along its rows with OpenCV, as cellpose resizes."""
     if rows == image_plane.shape[0]:
         return image_plane
-    from cellpose.transforms import resize_safe
+    import cv2
 
-    if image_plane.dtype not in (np.uint8, np.uint16, np.int16, np.uint32, np.float32, np.float64):
+    if image_plane.dtype not in (np.uint8, np.uint16, np.int16, np.float32, np.float64):
         image_plane = image_plane.astype(np.float32)  # dtypes OpenCV cannot resize
-    resized = resize_safe(np.ascontiguousarray(image_plane), rows, image_plane.shape[1])
-    return resized[..., 0] if resized.ndim == 3 else resized
+    cols = image_plane.shape[1]
+    return cv2.resize(np.ascontiguousarray(image_plane), (cols, rows), interpolation=cv2.INTER_LINEAR)
 
 
 def split_disconnected(mask: np.ndarray) -> np.ndarray:
@@ -509,6 +512,19 @@ _RESERVED_TRAIN_ARGS = (
 )
 
 
+def _require_cellpose(what: str) -> None:
+    """Fail clearly where cellpose and PyTorch are not installed (the pixi environment `data`)."""
+    try:
+        import cellpose  # noqa: F401
+        import torch  # noqa: F401
+    except ImportError as e:
+        raise ImportError(
+            f"{what} needs cellpose and PyTorch, which are not installed in this Python "
+            f"environment ({e.name} is missing). The pixi environment 'data' only loads and "
+            "prepares data; train and segment in the default one (`pixi run python ...`)."
+        ) from e
+
+
 def _cuda_device(gpu: int):
     """`torch.device("cuda:<gpu>")` for a zero-based card index, after checking the index."""
     import torch
@@ -548,6 +564,7 @@ class ModelError(ValueError):
 
 
 def _create_model(pretrained_model: str, gpu: int | None, what: str):
+    _require_cellpose(f"Loading {what}")
     import torch
     from cellpose import models
 
@@ -589,6 +606,7 @@ def load_model(path: str | Path, gpu: int | None = 0):
 
 def builtin_model_names() -> list[str]:
     """Names of the official cellpose models that `load_builtin_model()` accepts."""
+    _require_cellpose("builtin_model_names()")
     from cellpose import models
 
     return list(models.MODEL_NAMES)
@@ -631,6 +649,7 @@ def train(
     batch_size, save_path, model_name, ...). Returns what `train_seg` returns:
     (model file path, train losses, test losses).
     """
+    _require_cellpose("train()")
     from cellpose import train as cp_train
 
     reserved = sorted(set(train_seg_kwargs) & set(_RESERVED_TRAIN_ARGS))
@@ -681,6 +700,7 @@ def segment(
     `gpu`: zero-based index of the CUDA card to run on; the model is moved there (and stays
     there afterwards). None keeps the device the model is on.
     """
+    _require_cellpose("segment()")
     _to_gpu(model, gpu)
     image = np.asarray(image)
     validate(image, np.zeros(image.shape, np.uint8), "image to segment")

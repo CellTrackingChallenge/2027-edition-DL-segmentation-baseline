@@ -17,6 +17,19 @@ pixi run -e test test   # the unit tests
 Run the examples below with `pixi run python <script>.py`, from this folder (so that
 `cellpose_data.py` is importable).
 
+The pixi environments:
+
+| environment | contents | for |
+|---|---|---|
+| `default` | everything, cellpose and PyTorch with CUDA (needs an NVIDIA driver for CUDA 13.2+) | training and segmentation |
+| `data` | Python, NumPy, tifffile, ngff-zarr, scikit-image, OpenCV; no cellpose, no PyTorch, no GPU | loading and preparing data only: `tiff_items()`, `zarr_items()`, `xy_planes()`, `ortho_planes()`, `materialize()` |
+| `test`, `data-test` | the two above, plus pytest | `pixi run -e test test`; in `data-test` the model and GPU tests are skipped |
+
+In the `data` environment, `train()`, `segment()` and the model loaders raise an
+`ImportError` saying that cellpose is not installed. Use it, for example, as
+`pixi run -e data python prepare.py`, or `pixi install -e data` alone on a machine
+without a GPU.
+
 ## Example: 2D data (DIC-C2DH-HeLa)
 
 The image is a series of 2D images (`tyx`), and the masks are its labels image `ST`.

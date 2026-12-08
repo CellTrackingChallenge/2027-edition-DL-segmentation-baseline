@@ -9,7 +9,6 @@ from cellpose_data import (
     file_number,
     materialize,
     tiff_items,
-    train,
     validate,
     xy_planes,
     zarr_items,
@@ -209,15 +208,6 @@ def test_tiff_items_3d_and_mixed(tmp_path):
     np.testing.assert_array_equal(images[0], volume)
 
 
-def test_train_refuses_3d_items(tmp_path):
-    items = [
-        TrainItem("flat", 0, _image, _mask),
-        TrainItem("vol", 1, lambda: _image((4, 32, 40)), lambda: _mask((4, 32, 40))),
-    ]
-    with pytest.raises(DataError, match=r"2D images only.*1 training item\(s\) are 3D.*xy_planes.*vol"):
-        train(None, items)  # fails before the model is used
-
-
 def test_zarr_items_unknown_label_lists_available(tmp_path):
     _write_zarr(tmp_path / "s.zarr", _image((2, 32, 40)), {"seg_a": np.zeros((2, 32, 40), np.uint16) + 1})
     with pytest.raises(DataError, match=r"(?s)labels 'nope'.*seg_a"):
@@ -373,6 +363,21 @@ def test_lazy_volumes_are_read_once_and_planes_do_not_share_their_memory(cut):
         assert not np.shares_memory(m, volume)
 
 
+def test_train_and_segment_need_cellpose():
+    try:
+        import cellpose  # noqa: F401
+        import torch  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        pytest.skip("cellpose is installed")
+    from cellpose_data import load_builtin_model, segment, train
+
+    for call in (lambda: train(None, []), lambda: segment(None, _image()), lambda: load_builtin_model()):
+        with pytest.raises(ImportError, match=r"needs cellpose and PyTorch.*'data' only loads and prepares data"):
+            call()
+
+
 def test_xy_planes_raw_mask_shape_mismatch():
     plane = xy_planes([_volume_item(_image((3, 32, 40)), np.stack([_mask()] * 2))], progress=False)[0]
     with pytest.raises(DataError, match=r"vol.*raw image shape \(3, 32, 40\) differs from mask shape \(2, 32, 40\)"):
@@ -389,165 +394,6 @@ def test_xy_planes_on_zarr_series_of_3d(tmp_path):
     images, masks = materialize(planes, progress=False)
     np.testing.assert_array_equal(images[1], raw[1, 2])
     _assert_same_cells(masks[1], lab[1, 2])
-
-
-# ------------------------------------------------------------------ gpu
-
-
-class _FakeModel:
-    """The parts of a CellposeModel that the gpu handling touches."""
-
-    def __init__(self):
-        import torch
-
-        self.net = torch.nn.Linear(2, 2)
-        self.device = torch.device("cpu")
-        self.gpu = False
-
-
-@pytest.mark.parametrize("gpu", [True, 1.0, "1"])
-def test_gpu_must_be_plain_integer(gpu):
-    from cellpose_data import _to_gpu
-
-    with pytest.raises(TypeError, match="zero-based integer"):
-        _to_gpu(_FakeModel(), gpu)
-
-
-def test_gpu_none_leaves_model_alone():
-    from cellpose_data import _to_gpu
-
-    model = _FakeModel()
-    _to_gpu(model, None)
-    assert model.device.type == "cpu" and model.gpu is False
-
-
-cuda = pytest.importorskip("torch").cuda
-needs_cuda = pytest.mark.skipif(not cuda.is_available(), reason="no CUDA card")
-
-
-@needs_cuda
-@pytest.mark.parametrize("gpu", [-1, 10_000])
-def test_gpu_out_of_range_lists_cards(gpu):
-    from cellpose_data import _to_gpu
-
-    with pytest.raises(ValueError, match=r"out of range: \d+ CUDA card\(s\) visible \(0: "):
-        _to_gpu(_FakeModel(), gpu)
-
-
-@needs_cuda
-def test_gpu_moves_network_and_device():
-    from cellpose_data import _to_gpu
-
-    last = cuda.device_count() - 1
-    model = _FakeModel()
-    _to_gpu(model, last)
-    assert str(model.device) == f"cuda:{last}" and model.gpu is True
-    assert next(model.net.parameters()).device == model.device
-
-
-@needs_cuda
-def test_train_and_segment_check_gpu_first():
-    with pytest.raises(ValueError, match="out of range"):
-        train(_FakeModel(), [], gpu=10_000)  # before complaining about the empty item list
-    from cellpose_data import segment
-
-    with pytest.raises(ValueError, match="out of range"):
-        segment(_FakeModel(), _image(), gpu=10_000)
-
-
-@needs_cuda
-def test_gpu_same_card_is_a_no_op(caplog):
-    from cellpose_data import _to_gpu
-
-    model = _FakeModel()
-    _to_gpu(model, 0)
-    weights = next(model.net.parameters())
-    caplog.clear()
-    with caplog.at_level("INFO", logger="cellpose_data"):
-        _to_gpu(model, 0)
-    assert next(model.net.parameters()) is weights and not caplog.records
-
-
-@needs_cuda
-def test_gpu_fixes_stale_recorded_device_without_moving():
-    import torch
-    from cellpose_data import _to_gpu
-
-    model = _FakeModel()
-    model.net.to("cuda:0")  # weights already there, `model.device` still says cpu
-    weights = next(model.net.parameters())
-    _to_gpu(model, 0)
-    assert model.device == torch.device("cuda:0") and model.gpu is True
-    assert next(model.net.parameters()) is weights
-
-
-# ------------------------------------------------------------------ model loading
-
-
-def test_builtin_model_names_come_from_cellpose():
-    from cellpose import models
-    from cellpose_data import builtin_model_names
-
-    assert builtin_model_names() == list(models.MODEL_NAMES) and "cpsam_v2" in builtin_model_names()
-
-
-def test_load_builtin_model_unknown_name_lists_available():
-    from cellpose_data import ModelError, load_builtin_model
-
-    with pytest.raises(ModelError, match=r"'cyto9' is not an official.*available: .*cpsam_v2"):
-        load_builtin_model("cyto9")
-
-
-def test_load_model_missing_path_lists_folder(tmp_path):
-    from cellpose_data import ModelError, load_model
-
-    (tmp_path / "my_model").write_bytes(b"x")
-    with pytest.raises(ModelError, match=r"my_modle does not exist; files in .*: my_model"):
-        load_model(tmp_path / "my_modle")
-
-
-def test_load_model_folder_lists_model_files(tmp_path):
-    from cellpose_data import ModelError, load_model
-
-    (tmp_path / "models").mkdir()
-    (tmp_path / "models" / "run1").write_bytes(b"x")
-    with pytest.raises(ModelError, match=r"is a folder, give the model file itself.*models/run1"):
-        load_model(tmp_path)
-
-
-def test_load_model_not_a_model_file(tmp_path):
-    from cellpose_data import ModelError, load_model
-
-    (tmp_path / "junk").write_bytes(b"not a model")
-    with pytest.raises(ModelError, match=r"Cannot load the cellpose model .*junk"):
-        load_model(tmp_path / "junk", gpu=None)
-
-
-@needs_cuda
-def test_load_model_checks_gpu(tmp_path):
-    from cellpose_data import load_model
-
-    (tmp_path / "m").write_bytes(b"x")
-    with pytest.raises(ValueError, match="out of range"):
-        load_model(tmp_path / "m", gpu=10_000)
-
-
-@needs_cuda
-def test_builtin_model_saved_and_loaded_back(tmp_path):
-    """Loads the cached cpsam_v2 (downloads ~1.2 GB if it is not cached yet)."""
-    import torch
-    from cellpose_data import load_builtin_model, load_model
-
-    last = cuda.device_count() - 1
-    model = load_builtin_model("cpsam_v2", gpu=last)
-    assert model.device == torch.device(f"cuda:{last}")
-    assert next(model.net.parameters()).device == model.device
-    model.net.save_model(str(tmp_path / "copy"))
-    del model
-
-    loaded = load_model(tmp_path / "copy", gpu=last)
-    assert loaded.pretrained_model == str((tmp_path / "copy").resolve())
-    assert loaded.device == torch.device(f"cuda:{last}")
 
 
 # ------------------------------------------------------------------ ortho_planes

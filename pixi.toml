@@ -3,23 +3,39 @@ authors = ["Vladimír Ulman ulman@fi.muni.cz>"]
 repository = "https://github.com/xulman/cellpose-CTC-baseline"
 channels = ["conda-forge"]
 name = "cellpose_baseline"
-platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" }]
+platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" }, "linux-64"]
 version = "0.1.0"
 
 [tasks]
 
+# what loading and preparing the data needs: every environment has it
 [dependencies]
 python = "3.13.*"
-pytorch-gpu = "*"
-torchvision = "*"
+numpy = "*"
+tqdm = "*"
 tifffile = "*"
 imagecodecs = "*"
-lazygit = ">=0.66.3,<0.67"
 scikit-image = ">=0.26.0,<0.27"
+lazygit = ">=0.66.3,<0.67"
 
 [pypi-dependencies]
-cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
 ngff-zarr = { version = "*", extras = ["remote"] }
+opencv-python-headless = "*"
+
+# training and segmentation: cellpose with PyTorch on CUDA
+[feature.cellpose]
+platforms = ["linux-64-cuda"]
+
+[feature.cellpose.dependencies]
+pytorch-gpu = "*"
+torchvision = "*"
+
+[feature.cellpose.pypi-dependencies]
+cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
+
+# data only: no cellpose, no PyTorch, no GPU
+[feature.data]
+platforms = ["linux-64"]
 
 [feature.test.dependencies]
 pytest = "*"
@@ -28,4 +44,7 @@ pytest = "*"
 test = "pytest -q tests"
 
 [environments]
-test = ["test"]
+default = ["cellpose"]
+test = ["cellpose", "test"]
+data = ["data"]
+data-test = ["data", "test"]
