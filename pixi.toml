@@ -1,9 +1,13 @@
 [workspace]
-authors = ["Vladimír Ulman ulman@fi.muni.cz>"]
-repository = "https://github.com/xulman/cellpose-CTC-baseline"
+authors = ["Vladimír Ulman <ulman@fi.muni.cz>"]
+repository = "https://github.com/xulman/2027-edition-DL-segmentation-baseline"
 channels = ["conda-forge"]
 name = "cellpose_baseline"
-platforms = [{ name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" }, "linux-64"]
+platforms = [
+    { name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" },
+    { name = "win-64-cuda", platform = "win-64", cuda = "13.2" },
+    "linux-64", "win-64"
+]
 version = "0.1.0"
 
 [tasks]
@@ -16,7 +20,6 @@ tqdm = "*"
 tifffile = "*"
 imagecodecs = "*"
 scikit-image = ">=0.26.0,<0.27"
-lazygit = ">=0.66.3,<0.67"
 
 [pypi-dependencies]
 ngff-zarr = { version = "*", extras = ["remote"] }
@@ -24,7 +27,7 @@ opencv-python-headless = "*"
 
 # training and segmentation: cellpose with PyTorch on CUDA
 [feature.cellpose]
-platforms = ["linux-64-cuda"]
+platforms = ["linux-64-cuda", "win-64-cuda"]
 
 [feature.cellpose.dependencies]
 pytorch-gpu = "*"
@@ -35,10 +38,14 @@ cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" 
 
 # data only: no cellpose, no PyTorch, no GPU
 [feature.data]
-platforms = ["linux-64"]
+platforms = ["linux-64", "win-64"]
 
 [feature.data.dependencies]
+# for local rendering of .md files using GH styles...
 grip = ">=4.6.2,<5"
+
+[feature.test]
+platforms = ["linux-64", "win-64"]
 
 [feature.test.dependencies]
 pytest = "*"
@@ -51,3 +58,4 @@ default = ["cellpose"]
 test = ["cellpose", "test"]
 data = ["data"]
 data-test = ["data", "test"]
+
