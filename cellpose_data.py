@@ -5,9 +5,8 @@ Downstream code (`materialize`, `train`, `segment`) does not know where an item 
 
 Data contract (checked on every load, violations raise `DataError`):
   - raw image: 2D (Y, X) or 3D (Z, Y, X), integer or floating point (finite), in any value
-    range; it is kept
-    in its own dtype and normalized by cellpose itself (by default each image is scaled so that
-    its 1st and 99th intensity percentiles become 0 and 1);
+    range; it is kept in its own dtype and normalized by cellpose itself (by default each image
+    is scaled so that its 1st and 99th intensity percentiles become 0 and 1);
   - mask: same dimensionality, integer, non-negative; 0 = background, 1..N = instances;
   - raw and mask have the same shape.
 
@@ -50,11 +49,13 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
-TIFF_SUFFIXES = (".tif", ".tiff")
-# the last run of digits in a file name, extension excluded (`man_seg005.tif` -> "005")
-_LAST_NUMBER = re.compile(r"(\d+)\D*$")
-# how many offending entries an error message lists before abbreviating
-_MAX_LISTED = 10
+
+def show_verbose_logs():
+    logging.basicConfig()
+    logging.getLogger("cellpose_data").setLevel(level=logging.INFO)
+
+
+# ------------------------------------ TrainItem - raw+mask pair ---------------------------------------
 
 
 class DataError(ValueError):
@@ -80,11 +81,6 @@ class TrainItem:
         except Exception as e:
             raise DataError(f"Failed to read training item {self.source}: {e!r}") from e
         return validate(image, mask, self.source)
-
-
-def _listing(things: Sequence[Any]) -> str:
-    shown = ", ".join(str(t) for t in things[:_MAX_LISTED])
-    return shown + (f", ... ({len(things)} in total)" if len(things) > _MAX_LISTED else "")
 
 
 def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tuple[np.ndarray, np.ndarray]:
@@ -129,7 +125,21 @@ def validate(image: np.ndarray, mask: np.ndarray, source: str = "<array>") -> tu
     return image, mask
 
 
-# --------------------------------------------------------------------------- TIFF folders
+# ------------------------------------ TIFF business ---------------------------------------
+
+
+TIFF_SUFFIXES = (".tif", ".tiff")
+
+# the last run of digits in a file name, extension excluded (`man_seg005.tif` -> "005")
+_LAST_NUMBER = re.compile(r"(\d+)\D*$")
+
+# how many offending entries an error message lists before abbreviating
+_MAX_LISTED = 10
+
+
+def _listing(things: Sequence[Any]) -> str:
+    shown = ", ".join(str(t) for t in things[:_MAX_LISTED])
+    return shown + (f", ... ({len(things)} in total)" if len(things) > _MAX_LISTED else "")
 
 
 def file_number(path: Path) -> int:
@@ -190,7 +200,7 @@ def tiff_items(raw_dir: str | Path, masks_dir: str | Path) -> list[TrainItem]:
     ]
 
 
-# --------------------------------------------------------------------------- OME-Zarr
+# ------------------------------------ OME-Zarr business ---------------------------------------
 
 
 def _open_full_resolution(url: str, storage_options: dict | None, role: str):
@@ -209,6 +219,8 @@ def _open_full_resolution(url: str, storage_options: dict | None, role: str):
     return multiscales.images[0]  # level 0 = full resolution
 
 
+# this is here for the lazy evaluation in which it is better to
+# remember "what is to be done" rather than remembering the result itself
 def _image_at(array, index: int):
     return array[index]
 
@@ -262,7 +274,7 @@ def zarr_items(
     ]
 
 
-# --------------------------------------------------------------------------- 3D -> 2D
+# ------------------------------------ 3D -> 2D ---------------------------------------
 
 
 class _LastVolume:
@@ -293,12 +305,16 @@ _last_raw, _last_mask = _LastVolume(), _LastVolume()
 
 
 def _xy_raw(item: TrainItem, z: int, shape: tuple[int, ...]):
+    # the loading is channeled through the `_LastVolume` cache, which
+    # keeps only the most recently loaded _one_ piece of volume
     raw = _last_raw.get(item.load_raw)
     if tuple(raw.shape) != shape:
         raise DataError(
             f"Invalid training item {item.source}: raw image shape {tuple(raw.shape)} differs "
             f"from mask shape {shape}"
         )
+    # copy() allows to release the original underlying (and possibly a lot larger) `raw`
+    # (otherwise, raw[z] would be a view, which would hold the `raw` loaded in memory)
     return raw[z].copy()
 
 
@@ -320,13 +336,12 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
     for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
         try:
             mask = np.asarray(item.load_mask())  # read once (a zarr volume is lazy until here)
-            if mask.ndim == 3:
-                annotated = np.flatnonzero((mask != 0).any(axis=(1, 2)))
         except Exception as e:
             raise DataError(f"Failed to read the mask of training item {item.source}: {e!r}") from e
         if mask.ndim != 3:
             planes.append(item)  # 2D (or invalid: reported when it is loaded)
             continue
+        annotated = np.flatnonzero((mask != 0).any(axis=(1, 2)))
         n_volumes += 1
         n_skipped += mask.shape[0] - len(annotated)
         shape = tuple(mask.shape)
@@ -347,7 +362,22 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
     return planes
 
 
-# --------------------------------------------------------------------------- 3D -> YX, ZY, ZX
+def split_disconnected(mask: np.ndarray) -> np.ndarray:
+    """Give every 8-connected piece of every label its own label (skimage's `label()`, as
+    cellpose's `make_train.py` does).
+
+    A cell cut by a plane can fall apart into separate pieces; cellpose computes one flow field
+    per label, so the pieces must not share a label. Touching pixels of different labels stay
+    apart. Returns labels 1..N, background 0, as uint16 (uint32 if there are more labels).
+    """
+    from skimage.measure import label
+
+    out = label(mask, background=0, connectivity=mask.ndim)
+    return out.astype(np.uint16) if out.max() <= np.iinfo(np.uint16).max else out.astype(np.uint32)
+
+
+# ------------------------------------ 3D -> YX, ZY, ZX ---------------------------------------
+
 
 ORIENTATIONS = ("YX", "ZY", "ZX")
 # for each orientation: axes order turning a (Z, Y, X) volume into (planes, rows, cols), the
@@ -377,21 +407,9 @@ def _linear_rows(image_plane: np.ndarray, rows: int) -> np.ndarray:
     return cv2.resize(np.ascontiguousarray(image_plane), (cols, rows), interpolation=cv2.INTER_LINEAR)
 
 
-def split_disconnected(mask: np.ndarray) -> np.ndarray:
-    """Give every 8-connected piece of every label its own label (skimage's `label()`, as
-    cellpose's `make_train.py` does).
-
-    A cell cut by a plane can fall apart into separate pieces; cellpose computes one flow field
-    per label, so the pieces must not share a label. Touching pixels of different labels stay
-    apart. Returns labels 1..N, background 0, as uint16 (uint32 if there are more labels).
-    """
-    from skimage.measure import label
-
-    out = label(mask, background=0, connectivity=mask.ndim)
-    return out.astype(np.uint16) if out.max() <= np.iinfo(np.uint16).max else out.astype(np.uint32)
-
-
 def _ortho_raw(item: TrainItem, axes, index: int, rows: int, shape: tuple[int, ...]):
+    # the loading is channeled through the `_LastVolume` cache, which
+    # keeps only the most recently loaded _one_ piece of volume
     raw = _last_raw.get(item.load_raw)
     if tuple(raw.shape) != shape:
         raise DataError(
@@ -417,7 +435,8 @@ def ortho_planes(
     """Break 3D items into 2D YX, ZY and ZX planes, as cellpose's GUI tool `make_train.py` does.
 
     For every 3D item and orientation (see `ORIENTATIONS`):
-      - `planes_per_orientation` planes are picked at random (None: all of them);
+      - `planes_per_orientation` planes are picked at random (None: all of them),
+        the default of 10 comes from the cellpose itself;
       - ZY and ZX planes are upsampled along Z by `anisotropy` (Z voxel size / XY pixel size,
         e.g. 5.0 for 1 um in YX and 5 um in Z): image linearly, mask nearest-neighbour;
       - the mask is relabeled so that each connected piece of a cell is its own instance.
@@ -457,7 +476,7 @@ def ortho_planes(
             axes, plane_axis, rows_are_z = _ORIENTATION_AXES[orientation]
             oriented = mask.transpose(axes)
             annotated = np.flatnonzero((oriented != 0).any(axis=(1, 2)))
-            chosen = rng.permutation(annotated)[:planes_per_orientation]
+            chosen = rng.permutation(annotated)[:planes_per_orientation] # indices of non-empty planes
             rows = oriented.shape[1]
             if rows_are_z and anisotropy > 1.0:
                 rows = int(anisotropy * rows)  # as make_train.py does
@@ -479,7 +498,7 @@ def ortho_planes(
     return planes
 
 
-# --------------------------------------------------------------------------- to cellpose
+# ------------------------------------ to cellpose ---------------------------------------
 
 
 def materialize(
@@ -635,7 +654,6 @@ def train(
     test_items: Sequence[TrainItem] | None = None,
     *,
     gpu: int | None = None,
-    min_train_masks: int = 5,
     **train_seg_kwargs: Any,
 ):
     """Train `model` (a `cellpose.models.CellposeModel`) on the items.
@@ -644,7 +662,6 @@ def train(
     as cellpose's `train_seg` takes it) to change that, and use the same at inference.
     `gpu`: zero-based index of the CUDA card to train on; the model is moved there (and stays
     there afterwards). None keeps the device the model was created on.
-    `min_train_masks`: cellpose drops (with a warning) training planes with fewer instances.
     Other keyword arguments go to `cellpose.train.train_seg` (n_epochs, learning_rate,
     batch_size, save_path, model_name, ...). Returns what `train_seg` returns:
     (model file path, train losses, test losses).
@@ -677,7 +694,7 @@ def train(
         train_labels=train_labels,
         test_data=test_data,
         test_labels=test_labels,
-        min_train_masks=min_train_masks,
+        min_train_masks=1,
         **train_seg_kwargs,
     )
 
@@ -685,27 +702,27 @@ def train(
 def segment(
     model,
     image: np.ndarray,
-    normalize: bool | dict = True,
     *,
     gpu: int | None = None,
     **eval_kwargs: Any,
 ) -> np.ndarray:
     """Segment one 2D (Y, X) or 3D (Z, Y, X) raw image; returns the instance mask (same shape).
 
-    `normalize` is passed to cellpose explicitly (cellpose keeps the last value it was given in
-    a module-wide default); it should match what the model was trained with. A 3D image is
-    segmented with `z_axis=0` and, unless given otherwise, `do_3D=True` (cellpose runs the 2D
-    model on the YX, ZY and ZX planes and combines the flows; pass `anisotropy` for unequal
+    `normalize=True` is passed to cellpose explicitly (must be reset since cellpose keeps the last
+    value it was given in a module-wide default); it should match what the model was trained with.
+    A 3D image is segmented with `z_axis=0` and, unless given otherwise, `do_3D=True` (cellpose runs
+    the 2D model on the YX, ZY and ZX planes and combines the flows; pass `anisotropy` for unequal
     voxel sizes, or `do_3D=False, stitch_threshold=...` to stitch per-plane 2D masks instead).
     `gpu`: zero-based index of the CUDA card to run on; the model is moved there (and stays
     there afterwards). None keeps the device the model is on.
     """
     _require_cellpose("segment()")
     _to_gpu(model, gpu)
-    image = np.asarray(image)
+    image = np.asarray(image) # materializes (in the RAM) the image
     validate(image, np.zeros(image.shape, np.uint8), "image to segment")
     if image.ndim == 3:
         eval_kwargs.setdefault("z_axis", 0)
         eval_kwargs.setdefault("do_3D", True)
-    masks, _flows, _styles = model.eval(image, normalize=normalize, **eval_kwargs)
+    masks, _flows, _styles = model.eval(image, normalize=True, **eval_kwargs)
     return masks
+
