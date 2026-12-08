@@ -37,6 +37,9 @@ cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" 
 [feature.data]
 platforms = ["linux-64"]
 
+[feature.data.dependencies]
+grip = ">=4.6.2,<5"
+
 [feature.test.dependencies]
 pytest = "*"
 
