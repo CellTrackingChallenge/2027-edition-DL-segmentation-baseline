@@ -14,24 +14,24 @@ version = "0.1.0"
 
 # what loading and preparing the data needs: every environment has it
 [dependencies]
-python = "3.13.*"
-numpy = "*"
-tqdm = "*"
-tifffile = "*"
-imagecodecs = "*"
+python = ">=3.15.2,<3.16"
+numpy = ">=2.5.5,<3"
+tqdm = ">=4.70.1,<5"
+tifffile = ">=2026.11.26,<2027"
+imagecodecs = ">=2026.11.11,<2027"
 scikit-image = ">=0.26.0,<0.27"
 
 [pypi-dependencies]
-ngff-zarr = { version = "*", extras = ["remote"] }
-opencv-python-headless = "*"
+ngff-zarr = { version = ">=0.53.0, <0.54", extras = ["remote"] }
+opencv-python-headless = ">=5.1.0.95, <6"
 
 # training and segmentation: cellpose with PyTorch on CUDA
 [feature.cellpose]
 platforms = ["linux-64-cuda", "win-64-cuda"]
 
 [feature.cellpose.dependencies]
-pytorch-gpu = "*"
-torchvision = "*"
+pytorch-gpu = ">=2.15.0,<3"
+torchvision = ">=0.29.2,<0.30"
 
 [feature.cellpose.pypi-dependencies]
 cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
@@ -48,7 +48,7 @@ grip = ">=4.6.2,<5"
 platforms = ["linux-64", "win-64"]
 
 [feature.test.dependencies]
-pytest = "*"
+pytest = ">=9.2.0,<10"
 
 [feature.test.tasks]
 test = "pytest -q tests"
