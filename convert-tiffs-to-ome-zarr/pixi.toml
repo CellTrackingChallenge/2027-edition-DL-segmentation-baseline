@@ -18,6 +18,7 @@ imagecodecs = ">=2026.11.11,<2027"
 zarr = ">=3.4.2,<4"
 numcodecs = ">=0.17.1,<0.18"
 dask-image = ">=2026.5.0,<2027"
+pyyaml = ">=6.0.3,<7"
 
 [pypi-dependencies]
 ngff-zarr = { version = ">=0.54.0, <0.55", extras = ["remote", "validate"] }

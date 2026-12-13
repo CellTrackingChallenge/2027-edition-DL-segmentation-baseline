@@ -14,7 +14,8 @@ import numpy as np
 import ngff_zarr as nz
 import tifffile
 
-from convert import CHUNK_2D, CHUNK_3D, LABEL_NAME, OME_VERSION, find_pairs, num_levels
+from convert import (CHUNK_2D, CHUNK_3D, LABEL_NAME, OME_VERSION, SCALES_FILE, calibration,
+                     find_pairs, load_scales, num_levels)
 
 
 def read_json(container: Path, key: str) -> dict:
@@ -47,15 +48,21 @@ def check_archive(ozx: Path) -> list[str]:
     return errors
 
 
-def check_pyramid(container: Path, path: str, files: list[Path], levels: int, every: int) -> list[str]:
-    """Levels, shapes, transforms, chunks and shards of the image at `path`, and
-    its full resolution against the source `files`."""
+def check_pyramid(container: Path, path: str, files: list[Path], levels: int, every: int,
+                  scale: dict, units: dict) -> list[str]:
+    """Levels, shapes, transforms (from the full-resolution `scale`), axis `units`,
+    chunks and shards of the image at `path`, and its full resolution against
+    the source `files`."""
     errors = []
     ms = nz.from_ngff_zarr(f"{container}/{path}")
     first = tifffile.imread(files[0])
     c = CHUNK_3D if first.ndim == 3 else CHUNK_2D
     if len(ms.images) != levels:
         errors.append(f"{len(ms.images)} levels, expected {levels}")
+    dims = list(ms.images[0].dims)
+    axes = {a.name: a.unit for a in ms.metadata.coordinateSystems[0].axes}
+    if axes != {d: units[d] for d in dims}:
+        errors.append(f"axis units {axes}, expected {units}")
 
     for k, (img, ds) in enumerate(zip(ms.images, ms.metadata.datasets)):
         f = 2**k
@@ -63,10 +70,13 @@ def check_pyramid(container: Path, path: str, files: list[Path], levels: int, ev
         if img.data.shape != exp_shape:
             errors.append(f"level {k}: shape {img.data.shape}, expected {exp_shape}")
         tr = {t.type: t for t in ds.coordinateTransformations[0].transformations}
-        exp_scale = [1.0] * (img.data.ndim - 2) + [float(f)] * 2
-        exp_trans = [0.0] * (img.data.ndim - 2) + [(f - 1) / 2] * 2
-        if list(tr["scale"].scale) != exp_scale or list(tr["translation"].translation) != exp_trans:
-            errors.append(f"level {k}: scale/translation {tr['scale'].scale}/{tr['translation'].translation}")
+        xy = lambda d: f if d in ("y", "x") else 1
+        exp_scale = [scale[d] * xy(d) for d in dims]
+        exp_trans = [(xy(d) - 1) / 2 * scale[d] for d in dims]
+        if not (np.allclose(tr["scale"].scale, exp_scale)
+                and np.allclose(tr["translation"].translation, exp_trans)):
+            errors.append(f"level {k}: scale/translation {tr['scale'].scale}/{tr['translation'].translation}, "
+                          f"expected {exp_scale}/{exp_trans}")
         arr_meta = read_json(container, f"{path}/{ds.path}/zarr.json")
         codec = arr_meta["codecs"][0]
         shard = arr_meta["chunk_grid"]["configuration"]["chunk_shape"]
@@ -85,7 +95,8 @@ def check_pyramid(container: Path, path: str, files: list[Path], levels: int, ev
     return errors
 
 
-def check_group(container: Path, prefix: str, raw_files: list[Path], mask_files: list[Path], every: int) -> list[str]:
+def check_group(container: Path, prefix: str, raw_files: list[Path], mask_files: list[Path], every: int,
+                scales: dict) -> list[str]:
     errors = []
     try:  # image + its labels group + the label images it lists
         nz.from_ngff_zarr(f"{container}/{prefix}", validate=True)
@@ -101,9 +112,11 @@ def check_group(container: Path, prefix: str, raw_files: list[Path], mask_files:
         errors.append("image group has no consolidated metadata")
 
     levels = num_levels(prefix)
-    errors += [f"raw {e}" for e in check_pyramid(container, prefix, raw_files, levels, every)]
+    scale, units = calibration(prefix, scales, tifffile.imread(raw_files[0]).ndim + 1)
+    errors += [f"raw {e}" for e in check_pyramid(
+        container, prefix, raw_files, levels, every, scale, units)]
     errors += [f"masks {e}" for e in check_pyramid(
-        container, f"{prefix}/labels/{LABEL_NAME}", mask_files, levels, every)]
+        container, f"{prefix}/labels/{LABEL_NAME}", mask_files, levels, every, scale, units)]
     return errors
 
 
@@ -114,7 +127,9 @@ def main() -> None:
     ap.add_argument("container", type=Path, help=".ozx archive or OME-Zarr directory")
     ap.add_argument("--only", nargs="+", metavar="PREFIX")
     ap.add_argument("--every", type=int, default=1, help="compare every n-th time point (default: all)")
+    ap.add_argument("--scales", type=Path, default=SCALES_FILE)
     args = ap.parse_args()
+    scales = load_scales(args.scales)
 
     pairs = find_pairs(args.raw_dir, args.masks_dir)
     if args.only:
@@ -126,7 +141,7 @@ def main() -> None:
         print(f"archive layout: {'OK' if not errs else errs}")
         failed += bool(errs)
     for prefix, (raw_files, mask_files) in pairs.items():
-        errs = check_group(args.container, prefix, raw_files, mask_files, args.every)
+        errs = check_group(args.container, prefix, raw_files, mask_files, args.every, scales)
         print(f"{prefix}: {'OK' if not errs else 'FAILED'}", flush=True)
         for e in errs:
             print("   ", e)
