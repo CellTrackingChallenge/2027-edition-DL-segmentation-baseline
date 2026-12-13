@@ -1,0 +1,23 @@
+[workspace]
+authors = ["Vladimír Ulman <ulman@fi.muni.cz>"]
+channels = ['conda-forge']
+name = "to_zarr"
+platforms = ['linux-64']
+version = "0.1.0"
+
+[tasks]
+convert = { cmd = "python convert.py ../raw ../masks ../data.ome.zarr", description = "raw+masks TIFF pairs -> OME-Zarr 0.6 directory, masks as labels (extra args: --only PREFIX..., --skip-existing)" }
+pack = { cmd = "python pack.py ../data.ome.zarr ../data.ozx", description = "OME-Zarr directory -> RFC-9 .ozx archive" }
+validate = { cmd = "python validate.py ../raw ../masks ../data.ozx", description = "Check .ozx metadata/layout and compare with source TIFFs (extra args: --only, --every N)" }
+
+[dependencies]
+python = ">=3.11,<3.14"
+numpy = ">=2.5.5,<3"
+tifffile = ">=2026.12.12,<2027"
+imagecodecs = ">=2026.11.11,<2027"
+zarr = ">=3.4.2,<4"
+numcodecs = ">=0.17.1,<0.18"
+dask-image = ">=2026.5.0,<2027"
+
+[pypi-dependencies]
+ngff-zarr = { version = ">=0.54.0, <0.55", extras = ["remote", "validate"] }
