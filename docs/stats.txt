@@ -1,0 +1,45 @@
+stats:
+
+8516 input 2D and 3D images, proportion that of ST
+3D inputs must "explode" to ~30 pcs of 2D images
+results in 30007 image pairs (2D raw + 2D mask)
+that's <40 GB memory
+
+training:
+cellpose because of pixel types (floats) and needing flows
+needs ~10x more memory
+
+indeed, 30k 2D training data
+consumes 396 GB RAM
+and on the GPU it's probably a function of batch size
+(ATM batchsize=50 is still too much for 80 GB VRAM GPU)
+
+debug msgs FYI:
+8515 item(s) -> 30007 2D item(s): 773 volume(s) sliced into 6805 YX, 7730 ZY, 7730 ZX planes (anisotropy 3.96825, 4.83092, 4.9505, 7.93651, 11.1111)
+INFO:cellpose_data:training data: 28507 image(s), 11,932,092,356 pixels (11932.09 Mpx), largest 1036x1070 (1,108,520 pixels); loaded 35898.5 MiB (images 13139.9 + masks 22758.7), cellpose's train_seg adds ~318621.2 MiB more
+INFO:cellpose_data:test data: 1500 image(s), 625,011,772 pixels (625.01 Mpx), largest 1036x1070 (1,108,520 pixels); loaded 1902.8 MiB (images 710.7 + masks 1192.1), cellpose's train_seg adds ~16689.6 MiB more
+(split: test was 5% from total -> train 95%)
+
+
+I thus propose the limit:
+
+max 10k files (incl. 2D and 3D, no other limits)
+leads to:
+max 30k training 2D pairs -- that's max ~12 GPx
+max 2D image dimension: 1100 x 1100 px
+no 2D image larger than: 1100 x 1100 px
+
+
+bs=10, 30k files, one epoch 1683 seconds
+
+max 10k input files (incl. 2D and 3D, no other limits)
+leads to (after ortho_planes()):
+max 30k training 2D pairs -- that's max ~12 GPx
+max 2D image dimension: 1100 x 1100 px
+
+run stats:
+30k 2D image pairs, 397 GB RAM, batchsize=10, 40 GB VRAM
+30k 2D image pairs, 397 GB RAM, batchsize=16, 40++?? GB VRAM
+
+https://github.com/CellTrackingChallenge/2027-edition-DL-segmentation-baseline/tree/main#cellpose-ctc-baseline
+bs=1 !!
