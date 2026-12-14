@@ -89,6 +89,23 @@ def test_file_number(name, number, tmp_path):
     assert file_number(tmp_path / name) == number
 
 
+def _metadata(tmp_path, raw_dir, masks_dir, voxel=(0.5, 0.5, 2.0)):
+    """Write a TIFF metadata CSV for the files in the folders (paired by number, sizes read from
+    the masks); returns its path."""
+    from cellpose_data import file_number
+
+    lines = ["image : mask : size_xyz_voxels : voxel_size_xyz_um"]
+    raws = {file_number(p): p.name for p in sorted(raw_dir.iterdir())} if raw_dir.is_dir() else {}
+    for m in sorted(masks_dir.iterdir()) if masks_dir.is_dir() else []:
+        if file_number(m) in raws:
+            size = tifffile.imread(m).shape[::-1]
+            lines.append(f"{raws[file_number(m)]} : {m.name} : {'x'.join(map(str, size))} : "
+                         f"{'x'.join(map(str, voxel[:len(size)]))}")
+    csv = tmp_path / "metadata.csv"
+    csv.write_text("\n".join(lines) + "\n")
+    return csv
+
+
 def _write_tiff_pair(raw_dir, masks_dir, numbers, raw_fmt="t{:03d}.tif", mask_fmt="man_seg{:03d}.tif"):
     raw_dir.mkdir(exist_ok=True)
     masks_dir.mkdir(exist_ok=True)
@@ -105,7 +122,7 @@ def test_tiff_items_pairs_by_last_number_and_follows_masks(tmp_path):
     raw, masks = tmp_path / "raw", tmp_path / "some_masks"
     data = _write_tiff_pair(raw, masks, [0, 2, 5])
     tifffile.imwrite(raw / "t007.tif", _image())  # raw without mask: ignored
-    items = tiff_items(raw, masks)
+    items = tiff_items(raw, masks, _metadata(tmp_path, raw, masks))
     assert [i.key for i in items] == [0, 2, 5]
     images, labels = materialize(items, progress=False)
     for n, image, mask in zip([0, 2, 5], images, labels):
@@ -118,7 +135,7 @@ def test_tiff_items_mask_without_raw(tmp_path):
     _write_tiff_pair(raw, masks, [1])
     tifffile.imwrite(masks / "seg009.tif", _mask())
     with pytest.raises(DataError, match="have no raw image.*seg009.tif"):
-        tiff_items(raw, masks)
+        tiff_items(raw, masks, _metadata(tmp_path, raw, masks))
 
 
 def test_tiff_items_ambiguous_numbers(tmp_path):
@@ -126,15 +143,16 @@ def test_tiff_items_ambiguous_numbers(tmp_path):
     _write_tiff_pair(raw, masks, [1])
     tifffile.imwrite(raw / "other001.tif", _image())
     with pytest.raises(DataError, match="Ambiguous pairing"):
-        tiff_items(raw, masks)
+        tiff_items(raw, masks, _metadata(tmp_path, raw, masks))
 
 
 def test_tiff_items_missing_or_empty_folder(tmp_path):
     (tmp_path / "empty").mkdir()
+    (tmp_path / "metadata.csv").write_text("image : mask : size_xyz_voxels : voxel_size_xyz_um\n")
     with pytest.raises(DataError, match="does not exist"):
-        tiff_items(tmp_path / "nope", tmp_path / "empty")
+        tiff_items(tmp_path / "nope", tmp_path / "empty", tmp_path / "metadata.csv")
     with pytest.raises(DataError, match="contains no .tif"):
-        tiff_items(tmp_path / "empty", tmp_path / "empty")
+        tiff_items(tmp_path / "empty", tmp_path / "empty", tmp_path / "metadata.csv")
 
 
 def test_tiff_items_bad_content_fails_on_load(tmp_path):
@@ -142,17 +160,94 @@ def test_tiff_items_bad_content_fails_on_load(tmp_path):
     raw.mkdir(), masks.mkdir()
     tifffile.imwrite(raw / "t000.tif", (_image() * 255).astype(np.uint8))
     tifffile.imwrite(masks / "m000.tif", _mask().astype(np.float32))
-    (item,) = tiff_items(raw, masks)
+    (item,) = tiff_items(raw, masks, _metadata(tmp_path, raw, masks))
     with pytest.raises(DataError, match=r"(?s)m000.tif.*mask must have an integer dtype"):
         item.load()
+
+
+def test_tiff_items_take_anisotropy_and_sizes_from_metadata(tmp_path):
+    raw, masks = tmp_path / "raw", tmp_path / "masks"
+    raw.mkdir(), masks.mkdir()
+    tifffile.imwrite(raw / "t000.tif", _image((5, 32, 40)))
+    tifffile.imwrite(masks / "m000.tif", _mask((5, 32, 40)))
+    tifffile.imwrite(raw / "t001.tif", _image())
+    tifffile.imwrite(masks / "m001.tif", _mask())
+    items = tiff_items(raw, masks, _metadata(tmp_path, raw, masks, voxel=(0.25, 0.25, 1.0)))
+    assert [i.anisotropy for i in items] == [4.0, None]
+
+    # a size in the CSV that the file does not have fails on loading
+    csv = tmp_path / "metadata.csv"
+    csv.write_text(csv.read_text().replace("40x32x5", "40x32x6"))
+    with pytest.raises(DataError, match=r"t000.tif has shape \(5, 32, 40\).*line 2.*40x32x6"):
+        tiff_items(raw, masks, csv)[0].load()
+
+
+def test_tiff_items_files_must_match_metadata(tmp_path):
+    raw, masks = tmp_path / "raw", tmp_path / "masks"
+    _write_tiff_pair(raw, masks, [0, 1, 2])
+    csv = tmp_path / "metadata.csv"
+    csv.write_text(
+        "image : mask : size_xyz_voxels : voxel_size_xyz_um\n"
+        "t000.tif : man_seg000.tif : 40x32 : 0.5x0.5\n"
+        "t001.tif : man_seg002.tif : 40x32 : 0.5x0.5\n"
+    )
+    with pytest.raises(DataError, match=r"(?s)1 raw image\(s\) not listed: t002.tif.*"
+                                         r"t001.tif pairs with man_seg001.tif, but line 3 names man_seg002.tif"):
+        tiff_items(raw, masks, csv)
+
+
+def test_read_tiff_metadata(tmp_path, caplog):
+    from cellpose_data import read_tiff_metadata
+
+    csv = tmp_path / "m.csv"
+    csv.write_text(
+        "Image:Mask : size_xyz_voxels :voxel_size_xyz_um\n\n"
+        "t0000.tif : mask0000.tif : 512x512x30 : 0.124x0.124x0.200\n"
+        "t0001.tif : mask0001.tif : 512x256 : 0.1x0.2\n"
+    )
+    with caplog.at_level("WARNING", logger="cellpose_data"):
+        rows = read_tiff_metadata(csv)
+    assert "differ for 1 image(s)" in caplog.text and "t0001.tif" in caplog.text
+    a, b = rows["t0000.tif"], rows["t0001.tif"]
+    assert (a.mask, a.size_xyz, a.voxel_size_xyz, a.shape, a.line) == (
+        "mask0000.tif", (512, 512, 30), (0.124, 0.124, 0.2), (30, 512, 512), 3)
+    assert a.anisotropy == pytest.approx(0.2 / 0.124)
+    assert b.shape == (256, 512) and b.anisotropy is None
+
+
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        ("", "is empty"),
+        ("image : mask : size\n", "expected the header"),
+        ("image : mask : size_xyz_voxels : voxel_size_xyz_um\na.tif : b.tif : 10x10\n",
+         "line 2: expected 4 non-empty fields"),
+        ("image : mask : size_xyz_voxels : voxel_size_xyz_um\na.tif : b.tif : 10x0 : 1x1\n",
+         "line 2: sizes must be"),
+        ("image : mask : size_xyz_voxels : voxel_size_xyz_um\na.tif : b.tif : 10x10x3 : 1x1\n",
+         "line 2: .* differ in the number of axes"),
+        ("image : mask : size_xyz_voxels : voxel_size_xyz_um\na.tif : b.tif : 9x9 : 1x1\n"
+         "a.tif : c.tif : 9x9 : 1x1\nd.tif : b.tif : 9x9 : 1x1\n",
+         r"(?s)line 3: image 'a.tif' already listed on line 2.*line 4: mask 'b.tif' already listed"),
+    ],
+)
+def test_read_tiff_metadata_errors(tmp_path, content, message):
+    from cellpose_data import read_tiff_metadata
+
+    csv = tmp_path / "m.csv"
+    csv.write_text(content)
+    with pytest.raises(DataError, match=message):
+        read_tiff_metadata(csv)
+    with pytest.raises(DataError, match="Cannot read"):
+        read_tiff_metadata(tmp_path / "missing.csv")
 
 
 # ------------------------------------------------------------------ zarr
 
 
-def _write_zarr(path, raw, labels: dict[str, np.ndarray]):
+def _write_zarr(path, raw, labels: dict[str, np.ndarray], scale=None):
     dims = {2: ["y", "x"], 3: ["t", "y", "x"], 4: ["t", "z", "y", "x"]}[raw.ndim]
-    nz.to_ngff_zarr(path, nz.to_multiscales(nz.to_ngff_image(raw, dims=dims)))
+    nz.to_ngff_zarr(path, nz.to_multiscales(nz.to_ngff_image(raw, dims=dims, scale=scale)))
     for name, lab in labels.items():
         nz.to_ngff_zarr(path / "labels" / name, nz.to_multiscales(nz.to_ngff_image(lab, dims=dims)))
 
@@ -182,6 +277,23 @@ def test_zarr_items_series_of_3d_skips_unannotated(tmp_path):
     np.testing.assert_array_equal(masks[1], lab[2])
 
 
+def test_zarr_items_anisotropy_from_metadata(tmp_path, caplog):
+    lab = np.zeros((2, 3, 32, 40), np.uint16)
+    lab[:, 1] = _mask()
+    _write_zarr(tmp_path / "a.zarr", _image((2, 3, 32, 40)), {"seg": lab},
+                scale={"t": 9.5, "z": 1.0, "y": 0.25, "x": 0.25})
+    assert [i.anisotropy for i in zarr_items(tmp_path / "a.zarr", "seg")] == [4.0, 4.0]
+
+    _write_zarr(tmp_path / "b.zarr", _image((2, 3, 32, 40)), {"seg": lab},
+                scale={"t": 1.0, "z": 2.0, "y": 0.5, "x": 0.4})
+    with caplog.at_level("WARNING", logger="cellpose_data"):
+        assert zarr_items(tmp_path / "b.zarr", "seg")[0].anisotropy == 4.0
+    assert "differ" in caplog.text
+
+    _write_zarr(tmp_path / "c.zarr", _image((2, 32, 40)), {"seg": np.stack([_mask()] * 2)})
+    assert [i.anisotropy for i in zarr_items(tmp_path / "c.zarr", "seg")] == [None, None]
+
+
 def test_zarr_items_single_images_need_leading_axis(tmp_path):
     _write_zarr(tmp_path / "one2d.zarr", _image()[None], {"seg": _mask()[None]})
     (item,) = zarr_items(tmp_path / "one2d.zarr", "seg")
@@ -203,7 +315,7 @@ def test_tiff_items_3d_and_mixed(tmp_path):
     tifffile.imwrite(masks / "m000.tif", _mask((5, 32, 40)))
     tifffile.imwrite(raw / "t001.tif", _image())
     tifffile.imwrite(masks / "m001.tif", _mask())
-    images, labels = materialize(tiff_items(raw, masks), progress=False)
+    images, labels = materialize(tiff_items(raw, masks, _metadata(tmp_path, raw, masks)), progress=False)
     assert [i.shape for i in images] == [(5, 32, 40), (32, 40)]
     np.testing.assert_array_equal(images[0], volume)
 
@@ -249,7 +361,7 @@ def test_tiff_and_zarr_give_identical_arrays(tmp_path):
         np.stack([data[n][0] for n in range(3)]),
         {"seg": np.stack([data[n][1] for n in range(3)])},
     )
-    from_tiff = materialize(tiff_items(raw, masks), progress=False)
+    from_tiff = materialize(tiff_items(raw, masks, _metadata(tmp_path, raw, masks)), progress=False)
     from_zarr = materialize(zarr_items(tmp_path / "s.zarr", "seg"), progress=False)
     for a, b in zip(from_tiff[0] + from_tiff[1], from_zarr[0] + from_zarr[1]):
         assert a.dtype == b.dtype
@@ -280,13 +392,13 @@ def _assert_same_cells(got, expected):
     assert ((got == 0) == (expected == 0)).all()
 
 
-def _volume_item(raw, mask, source="vol", calls=None):
+def _volume_item(raw, mask, source="vol", calls=None, anisotropy=1.0):
     def load(what, array):
         if calls is not None:
             calls[what] = calls.get(what, 0) + 1
         return array.copy()
 
-    return TrainItem(source, 7, lambda: load("raw", raw), lambda: load("mask", mask))
+    return TrainItem(source, 7, lambda: load("raw", raw), lambda: load("mask", mask), anisotropy)
 
 
 def test_xy_planes_slices_volumes_and_keeps_2d_items():
@@ -340,7 +452,9 @@ class _LazyVolume:
 
 
 def _lazy_volume_item(raw, mask, source, calls):
-    return TrainItem(source, 0, lambda: _LazyVolume(raw, "raw", calls), lambda: _LazyVolume(mask, "mask", calls))
+    return TrainItem(
+        source, 0, lambda: _LazyVolume(raw, "raw", calls), lambda: _LazyVolume(mask, "mask", calls), 1.0
+    )
 
 
 @pytest.mark.parametrize("cut", ["xy", "ortho"])
@@ -444,7 +558,8 @@ def test_ortho_planes_anisotropy_upsamples_z_only():
     from cellpose_data import ortho_planes
 
     raw, mask = _coded_volume()
-    planes = ortho_planes([_volume_item(raw, mask)], anisotropy=2.5, progress=False)
+    planes = ortho_planes([_volume_item(raw, mask, anisotropy=2.5)], progress=False)
+    assert all(p.anisotropy is None for p in planes)
     shapes = {p.source.split("[")[1].split()[0]: p.load()[0].shape for p in planes}
     assert shapes == {"YX": (20, 30), "ZY": (15, 20), "ZX": (15, 30)}
     zx = next(p for p in planes if "[ZX" in p.source)
@@ -452,6 +567,26 @@ def test_ortho_planes_anisotropy_upsamples_z_only():
     assert image.dtype == np.float32 and m.shape == image.shape
     # nearest-neighbour mask: rows of the 6 original z-planes repeated, z=1..4 covered
     assert m[:2].max() == 0 and m[3:12].max() > 0 and m[13:].max() == 0
+
+
+def test_ortho_planes_uses_each_items_own_anisotropy():
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume()
+    items = [_volume_item(raw, mask, "a", anisotropy=1.0), _volume_item(raw, mask, "b", anisotropy=3.0)]
+    planes = ortho_planes(items, orientations=("ZX",), planes_per_orientation=1, progress=False)
+    assert [p.load()[0].shape for p in planes] == [(6, 30), (18, 30)]
+
+
+@pytest.mark.parametrize("anisotropy", [None, 0.5, float("nan")])
+def test_ortho_planes_refuses_volumes_without_valid_anisotropy(anisotropy):
+    from cellpose_data import ortho_planes
+
+    raw, mask = _coded_volume()
+    flat = TrainItem("flat", 0, _image, _mask)  # 2D items need no anisotropy
+    assert ortho_planes([flat], progress=False) == [flat]
+    with pytest.raises(DataError, match=r"Training item vol: anisotropy must be >= 1.0"):
+        ortho_planes([flat, _volume_item(raw, mask, anisotropy=anisotropy)], progress=False)
 
 
 def test_ortho_planes_sampling_and_seed():
@@ -497,7 +632,6 @@ def test_ortho_planes_raw_mask_shape_mismatch():
 @pytest.mark.parametrize(
     "kwargs, message",
     [
-        ({"anisotropy": 0.5}, "anisotropy must be >= 1.0"),
         ({"orientations": ("XY",)}, "orientations must be"),
         ({"orientations": ()}, "orientations must be"),
         ({"planes_per_orientation": 0}, "planes_per_orientation must be"),

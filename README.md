@@ -73,7 +73,8 @@ print(f"{test_items[0].source}: {masks.max()} cells found, {len(np.unique(truth)
 The image is a series of 3D images (`tzyx`). cellpose trains on 2D images only, so each
 volume is cut into 2D planes the way cellpose's GUI tool `make_train.py` does it (see
 `ortho_planes()`): YX planes, and ZY and ZX planes stretched along Z by the anisotropy
-(Z voxel size / XY pixel size, read here from the OME-Zarr metadata). A cell cut by a
+(Z voxel size / XY pixel size). `zarr_items()` reads it from the OME-Zarr metadata and
+stores it in every item (`item.anisotropy`), so each volume is stretched by its own. A cell cut by a
 plane can fall apart into pieces; each piece gets its own label (`split_disconnected()`),
 since cellpose computes one flow field per label. `make_train.py` means to do the same,
 but in its current code the relabelled masks never get saved. The test volumes
@@ -83,7 +84,6 @@ are held out *before* the cutting, so no plane of a test volume is trained on.
 import logging
 
 import numpy as np
-from ngff_zarr import from_ngff_zarr
 
 from cellpose_data import load_builtin_model, ortho_planes, segment, train, zarr_items
 
@@ -91,10 +91,7 @@ logging.basicConfig(level=logging.INFO)  # see what is being done
 
 url = ("https://s3.cl2.du.cesnet.cz/35b9fef6_a5c7_4724_b7ad_0db97899a356:public"
        "/ctc/OME-Zarrs/Fluo-N3DH-CHO-train.zarr/sample_02")
-items = zarr_items(url, "ST")  # one item per annotated 3D image
-
-scale = from_ngff_zarr(url).images[0].scale  # voxel size, e.g. {'t': 9.5, 'z': 1.0, 'y': 0.202, 'x': 0.202}
-anisotropy = scale["z"] / scale["y"]
+items = zarr_items(url, "ST")  # one item per annotated 3D image, each with its anisotropy
 
 # hold out 5% of the volumes, but at least two, for testing
 rng = np.random.default_rng(0)
@@ -103,8 +100,8 @@ n_test = max(2, round(0.05 * len(items)))
 test_volumes = [items[i] for i in sorted(order[:n_test])]
 train_volumes = [items[i] for i in sorted(order[n_test:])]
 
-train_items = ortho_planes(train_volumes, anisotropy=anisotropy)
-test_items = ortho_planes(test_volumes, anisotropy=anisotropy)
+train_items = ortho_planes(train_volumes)
+test_items = ortho_planes(test_volumes)
 
 model = load_builtin_model("cpsam_v2", gpu=0)
 model_file, train_losses, test_losses = train(
@@ -116,7 +113,7 @@ print("model saved to", model_file)
 
 # segment a whole test volume in 3D with the trained model
 volume, truth = test_volumes[0].load()
-masks = segment(model, volume, gpu=0, anisotropy=anisotropy)
+masks = segment(model, volume, gpu=0, anisotropy=test_volumes[0].anisotropy)
 print(f"{test_volumes[0].source}: {masks.max()} cells found, {len(np.unique(truth)) - 1} annotated")
 ```
 
@@ -133,14 +130,13 @@ every volume, nothing resampled or cropped.
 ## Example: 3D data cut into XY planes only (Fluo-N3DH-CHO)
 
 The same dataset as above, but each volume is cut with `xy_planes()`: one 2D item per
-annotated XY plane, in full size, nothing resampled or cropped. The anisotropy is then
-needed only for segmenting in 3D. Again, the test volumes are held out before the cutting.
+annotated XY plane, in full size, nothing resampled or cropped. The anisotropy (each
+item's `anisotropy`) is then needed only for segmenting in 3D. Again, the test volumes are held out before the cutting.
 
 ```python
 import logging
 
 import numpy as np
-from ngff_zarr import from_ngff_zarr
 
 from cellpose_data import load_builtin_model, segment, train, xy_planes, zarr_items
 
@@ -168,10 +164,8 @@ model_file, train_losses, test_losses = train(
 print("model saved to", model_file)
 
 # segment a whole test volume in 3D with the trained model
-scale = from_ngff_zarr(url).images[0].scale  # voxel size, e.g. {'t': 9.5, 'z': 1.0, 'y': 0.202, 'x': 0.202}
-anisotropy = scale["z"] / scale["y"]
 volume, truth = test_volumes[0].load()
-masks = segment(model, volume, gpu=0, anisotropy=anisotropy)
+masks = segment(model, volume, gpu=0, anisotropy=test_volumes[0].anisotropy)
 print(f"{test_volumes[0].source}: {masks.max()} cells found, {len(np.unique(truth)) - 1} annotated")
 ```
 
@@ -223,8 +217,10 @@ train_part, test_part = split(zarr_items(f"{ctc}/Fluo-N3DH-CHO-train.zarr/sample
 train_items += xy_planes(train_part)
 test_items += xy_planes(test_part)
 
-# and your own data: a folder of raw TIFFs and a folder of mask TIFFs
-train_part, test_part = split(tiff_items("/path/to/my/raw", "/path/to/my/masks"))
+# and your own data: a folder of raw TIFFs, a folder of mask TIFFs and a metadata CSV
+# with the size and voxel size of every image (see below)
+train_part, test_part = split(tiff_items("/path/to/my/raw", "/path/to/my/masks",
+                                         "/path/to/my/metadata.csv"))
 train_items += train_part
 test_items += test_part
 
@@ -238,17 +234,36 @@ print("model saved to", model_file)
 
 Every item remembers where it came from (`item.source`), and errors in the data name it.
 
+TIFFs do not carry their voxel size reliably, so `tiff_items()` takes it from a metadata
+CSV: fields separated by `:`, a header line, then one line per image with its raw file
+name, mask file name, size in voxels and voxel size in micrometers, along X, Y (and Z
+for 3D) joined by `x`:
+
+```
+image : mask : size_xyz_voxels : voxel_size_xyz_um
+t0000.tif : mask0000.tif : 512x512x30 : 0.124x0.124x0.200
+t0001.tif : mask0001.tif : 512x512 : 0.124x0.124
+```
+
+Every paired raw image must be listed, with the mask it is paired with; the anisotropy
+of a 3D image is its Z voxel size / Y voxel size (here 0.200 / 0.124 ≈ 1.61), and the
+images must have the listed sizes.
+
 ## What `cellpose_data.py` offers
 
 - **Training items**, loaded lazily, from either source:
-  - `tiff_items(raw_dir, masks_dir)`: a folder of raw TIFFs and a folder of mask TIFFs,
-    paired by the last number in the file names (e.g. `t013.tif` and `man_seg013.tif`);
+  - `tiff_items(raw_dir, masks_dir, metadata_csv)`: a folder of raw TIFFs and a folder of
+    mask TIFFs, paired by the last number in the file names (e.g. `t013.tif` and
+    `man_seg013.tif`), and a metadata CSV with every image's size and voxel size
+    (`read_tiff_metadata(csv)` reads it);
   - `zarr_items(url, labels_name, storage_options=None)`: an OME-Zarr image of shape
     `(N, Y, X)` or `(N, Z, Y, X)` (the first axis just indexes the images) and one of its
-    labels images.
+    labels images; the anisotropy of 3D images is read from the metadata.
 
-  Each image is 2D or 3D, in its own dtype and value range; cellpose normalizes it.
-- **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, anisotropy, ...)`.
+  Each image is 2D or 3D, in its own dtype and value range; cellpose normalizes it. Each
+  item carries its anisotropy (Z voxel size / XY pixel size) as `item.anisotropy`.
+- **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, ...)`, which stretches every
+  volume by its own `item.anisotropy`.
 - **Models:** `load_builtin_model(name)` (see `builtin_model_names()`) and `load_model(path)`.
 - **Training and segmentation:** `train(model, train_items, test_items, gpu=..., **train_seg_kwargs)`
   and `segment(model, image, gpu=..., **eval_kwargs)`. `gpu` is the zero-based CUDA card

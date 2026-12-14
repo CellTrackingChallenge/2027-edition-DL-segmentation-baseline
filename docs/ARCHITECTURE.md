@@ -38,17 +38,25 @@ yet. It is a small frozen record:
 | `source` | human-readable origin, e.g. `…/sample_02 [t=5] + labels/ST`, used in logs and errors |
 | `key` | the file-name number (TIFF) or the index along the leading axis (zarr) |
 | `load_raw`, `load_mask` | functions without arguments that return the raw image and its mask |
+| `anisotropy` | Z voxel size / XY pixel size of a 3D image, used by `ortho_planes()`; `None` if not known or not applicable (2D images, cut planes) |
 
 Items are plain Python objects in plain lists, so lists from different sources can be
 concatenated, sliced, shuffled or split into train and test sets freely.
 
-- **`tiff_items(raw_dir, masks_dir)`**: one item per mask file, paired with the raw file
-  that ends with the same number (`t013.tif` ↔ `man_seg013.tif`). Each TIFF is one 2D or
-  3D image. Reads only the folder listings, no pixels.
+- **`tiff_items(raw_dir, masks_dir, metadata_csv)`**: one item per mask file, paired with
+  the raw file that ends with the same number (`t013.tif` ↔ `man_seg013.tif`). Each TIFF
+  is one 2D or 3D image. Reads only the folder listings and the CSV, no pixels. TIFFs do
+  not carry the voxel size reliably, so it comes from the metadata CSV, read with
+  `read_tiff_metadata()` into one `TiffMetadata` per image (file names, size and voxel
+  size along X, Y and maybe Z): every paired raw image must have a row naming the same
+  mask, and the item gets the row's anisotropy (Z voxel size / Y voxel size; `None` for
+  2D). On loading, both files must have the size the row gives.
 - **`zarr_items(url, labels_name, storage_options=None)`**: one item per *annotated*
   image of an OME-Zarr image of shape `(N, Y, X)` or `(N, Z, Y, X)` and its labels image
   `labels/<labels_name>`. The leading axis only enumerates the images, whatever it is
-  called (`t` in CTC data).
+  called (`t` in CTC data). For 3D images, every item's `anisotropy` is the voxel size
+  along Z divided by the one along Y, from the OME-Zarr metadata (a warning is logged if
+  the Y and X voxel sizes differ: unequal XY sampling is not corrected for anywhere).
 
 > [!NOTE]
 > **What is read up front.** `zarr_items()` reads the whole labels image once, to find
@@ -57,7 +65,8 @@ concatenated, sliced, shuffled or split into train and test sets freely.
 
 > [!TIP]
 > **Helpers.** `file_number()` takes the last number in a file name; `_numbered_tiffs()`
-> lists a folder's TIFFs and refuses two files with the same number;
+> lists a folder's TIFFs and refuses two files with the same number; `_read_tiff()` is
+> the TIFF loader, checking the shape against the metadata;
 > `_open_full_resolution()` opens the first multiscale level of an OME-Zarr through
 > `ngff-zarr`, which returns a lazy dask array; `_image_at()` is the zarr loader itself:
 > it slices image *i* out of the lazy array, still without reading it.
@@ -73,11 +82,12 @@ cellpose trains on 2D images only, so 3D items are turned into 2D plane items fi
 Both functions pass 2D items through unchanged, so mixed lists are fine.
 
 - **`xy_planes(items)`**: one item per annotated XY plane. Nothing is resampled.
-- **`ortho_planes(items, anisotropy, planes_per_orientation=10, orientations=…, seed=0)`**:
+- **`ortho_planes(items, planes_per_orientation=10, orientations=…, seed=0)`**:
   what cellpose's GUI tool `make_train.py` does: for each volume, randomly chosen
   annotated planes in each orientation, YX, ZY and ZX; ZY and ZX planes are stretched
-  along Z by `anisotropy` (Z voxel size / XY pixel size). `seed` makes the choice
-  repeatable.
+  along Z by the volume's own `item.anisotropy` (Z voxel size / XY pixel size), so
+  volumes of different datasets can be mixed. A 3D item without an anisotropy, or with
+  one below 1, is a `DataError`. `seed` makes the choice repeatable.
 
 Each function works in two phases:
 
@@ -125,8 +135,8 @@ Each function works in two phases:
 
 > [!NOTE]
 > **Deviations from `make_train.py`.** Planes are picked only among annotated ones (the
-> GUI tool makes images to *be* annotated); `anisotropy` below 1 is an error, not
-> ignored; planes are not cropped, because cellpose's training cuts its own random
+> GUI tool makes images to *be* annotated); the anisotropy comes with each volume, not
+> once for all; an anisotropy below 1 is an error, not ignored; planes are not cropped, because cellpose's training cuts its own random
 > crops from every image, every epoch; and masks are really relabelled: in `make_train.py`
 > the only call that saves the masks sits in the `except ImportError:` branch of the
 > relabelling, so with scikit-image installed the relabelled crop is dropped (no masks
@@ -187,7 +197,8 @@ Both return a `cellpose.models.CellposeModel`, the object `train()` and `segment
   It returns what `train_seg` returns: the saved model file, train losses, test losses.
 - **`segment(model, image, normalize=True, *, gpu=None, **kwargs)`**: one 2D or 3D NumPy
   image in, its instance mask out. A 3D image is segmented in 3D by default (`z_axis=0`,
-  `do_3D=True`; pass `anisotropy`), other keyword arguments go to cellpose's `eval()`.
+  `do_3D=True`; pass `anisotropy`, e.g. the item's own `item.anisotropy`), other keyword
+  arguments go to cellpose's `eval()`.
 
 > [!NOTE]
 > **Arguments `train()` refuses.** It passes the data itself, so it refuses `train_data`,
@@ -216,7 +227,7 @@ Both return a `cellpose.models.CellposeModel`, the object `train()` and `segment
 
 | exception | raised when |
 |---|---|
-| `DataError` (a `ValueError`) | data cannot be found, paired, read, or breaks the data contract; the message names the offending file, URL or item and lists all problems found |
+| `DataError` (a `ValueError`) | data cannot be found, paired, read, or breaks the data contract (including a 3D item without a valid anisotropy in `ortho_planes()`); the message names the offending file, URL or item and lists all problems found |
 | `ModelError` (a `ValueError`) | a model file or name cannot be found or loaded |
 | `ValueError` / `TypeError` | invalid arguments, e.g. a wrong `gpu`, `anisotropy` or orientation |
 

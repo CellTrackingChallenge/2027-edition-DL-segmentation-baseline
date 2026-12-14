@@ -11,15 +11,20 @@ Data contract (checked on every load, violations raise `DataError`):
   - raw and mask have the same shape.
 
 Sources:
-  - `tiff_items(raw_dir, masks_dir)`: two explicitly given folders of tiffs, each tiff one 2D or
-    3D image, paired by the last number in each file name (`t005.tif` <-> `man_seg005.tif`).
-    Every mask file yields one item; raw files without a mask are ignored.
+  - `tiff_items(raw_dir, masks_dir, metadata_csv)`: two explicitly given folders of tiffs, each
+    tiff one 2D or 3D image, paired by the last number in each file name (`t005.tif` <->
+    `man_seg005.tif`). Every mask file yields one item; raw files without a mask are ignored.
+    Every image's size and voxel size, hence its anisotropy, comes from a metadata CSV
+    (`read_tiff_metadata()`).
   - `zarr_items(url, labels_name)`: the full resolution of the first multiscale of an OME-Zarr
     image, of shape (N, Y, X) for a series of 2D images or (N, Z, Y, X) for a series of 3D
     images (N = 1 for a single image), and its label image at `<url>/labels/<labels_name>`. The
     leading axis just enumerates same-sized images (whatever its name); images whose labels are
     all zero are taken as not annotated and skipped. `url` may be a local path or a remote one
-    (e.g. `s3://...`, with `storage_options`).
+    (e.g. `s3://...`, with `storage_options`). The anisotropy of 3D images is read from the
+    OME-Zarr metadata (voxel size along Z / along Y).
+
+Every item carries its own `anisotropy` (None for 2D images); `ortho_planes()` uses it.
 
 Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
 planes before training, e.g. with `xy_planes(items)`, or `ortho_planes(items)` that prepares
@@ -70,6 +75,9 @@ class TrainItem:
     key: int  # pairing key: the file-name number (tiff) or the leading-axis index (zarr)
     load_raw: Callable[[], Any]
     load_mask: Callable[[], Any]
+    # Z voxel size / XY pixel size of a 3D image (e.g. 5.0 for 1 um in YX and 5 um in Z), used by
+    # `ortho_planes()`; None where not known or not applicable (2D images, already cut planes)
+    anisotropy: float | None = None
 
     def load(self) -> tuple[np.ndarray, np.ndarray]:
         """Read and validate; returns (image, integer mask), both (Y, X) or (Z, Y, X)."""
@@ -137,6 +145,14 @@ _LAST_NUMBER = re.compile(r"(\d+)\D*$")
 _MAX_LISTED = 10
 
 
+def _check_anisotropy(anisotropy: Any, what: str) -> None:
+    if anisotropy is None or not np.isfinite(anisotropy) or anisotropy < 1.0:
+        raise DataError(
+            f"{what}: anisotropy must be >= 1.0 (Z voxel size / XY pixel size), got {anisotropy}; "
+            "cellpose only upsamples Z"
+        )
+
+
 def _listing(things: Sequence[Any]) -> str:
     shown = ", ".join(str(t) for t in things[:_MAX_LISTED])
     return shown + (f", ... ({len(things)} in total)" if len(things) > _MAX_LISTED else "")
@@ -174,8 +190,132 @@ def _numbered_tiffs(folder: Path, role: str) -> dict[int, Path]:
     return {n: ps[0] for n, ps in sorted(by_number.items())}
 
 
-def tiff_items(raw_dir: str | Path, masks_dir: str | Path) -> list[TrainItem]:
-    """One item per mask tiff in `masks_dir`, paired with the raw tiff with the same number."""
+_METADATA_COLUMNS = ("image", "mask", "size_xyz_voxels", "voxel_size_xyz_um")
+
+
+@dataclass(frozen=True)
+class TiffMetadata:
+    """One row of a TIFF metadata CSV: one image, its mask, its size and voxel size."""
+
+    image: str  # file name of the raw image (no folder)
+    mask: str  # file name of its mask (no folder)
+    size_xyz: tuple[int, ...]  # image size in voxels along X, Y (and Z for 3D)
+    voxel_size_xyz: tuple[float, ...]  # voxel size in micrometers along X, Y (and Z for 3D)
+    line: int  # line number in the CSV, for error messages
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The array shape the image must have: (Y, X) or (Z, Y, X)."""
+        return tuple(reversed(self.size_xyz))
+
+    @property
+    def anisotropy(self) -> float | None:
+        """Z voxel size / Y voxel size for a 3D image (as `zarr_items()` computes it), else None."""
+        if len(self.voxel_size_xyz) < 3:
+            return None
+        return self.voxel_size_xyz[2] / self.voxel_size_xyz[1]
+
+
+def _xyz(text: str, kind: type) -> tuple:
+    values = tuple(kind(v) for v in text.lower().split("x"))
+    if len(values) not in (2, 3) or not all(np.isfinite(v) and v > 0 for v in values):
+        raise ValueError
+    return values
+
+
+def read_tiff_metadata(csv_path: str | Path) -> dict[str, TiffMetadata]:
+    """Read a TIFF metadata CSV; returns its rows keyed by the raw image's file name.
+
+    The file is text with fields separated by `:` (spaces around them are ignored), a header
+    line first, then one line per image; blank lines are skipped:
+
+        image : mask : size_xyz_voxels : voxel_size_xyz_um
+        t0000.tif : mask0000.tif : 512x512x30 : 0.124x0.124x0.200
+        t0001.tif : mask0001.tif : 512x512 : 0.124x0.124
+
+    Sizes (in voxels) and voxel sizes (in micrometers) are given along X, Y and, for a 3D image,
+    Z, joined by `x`. Raises `DataError` listing every problem found. A warning is logged for
+    images whose X and Y voxel sizes differ (unequal XY sampling is not corrected for).
+    """
+    path = Path(csv_path)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        raise DataError(f"Cannot read the TIFF metadata file {path}: {e}") from e
+
+    numbered = [(n, line) for n, line in enumerate(lines, start=1) if line.strip()]
+    if not numbered:
+        raise DataError(f"The TIFF metadata file {path} is empty")
+    header_line, header = numbered[0]
+    if tuple(f.strip().lower() for f in header.split(":")) != _METADATA_COLUMNS:
+        raise DataError(
+            f"The TIFF metadata file {path}, line {header_line}: expected the header "
+            f"{' : '.join(_METADATA_COLUMNS)!r}, got {header.strip()!r}"
+        )
+
+    rows: dict[str, TiffMetadata] = {}
+    masks_seen: dict[str, int] = {}
+    problems: list[str] = []
+    uneven_xy: list[str] = []
+    for n, line in numbered[1:]:
+        fields = [f.strip() for f in line.split(":")]
+        if len(fields) != len(_METADATA_COLUMNS) or not fields[0] or not fields[1]:
+            problems.append(f"line {n}: expected {len(_METADATA_COLUMNS)} non-empty fields "
+                            f"separated by ':', got {line.strip()!r}")
+            continue
+        image, mask, size_text, voxel_text = fields
+        try:
+            size = _xyz(size_text, int)
+            voxel = _xyz(voxel_text, float)
+        except ValueError:
+            problems.append(f"line {n}: sizes must be 2 or 3 positive numbers joined by 'x' "
+                            f"(e.g. 512x512x30 and 0.124x0.124x0.2), got {size_text!r} and {voxel_text!r}")
+            continue
+        if len(size) != len(voxel):
+            problems.append(f"line {n}: {size_text!r} and {voxel_text!r} differ in the number of axes")
+            continue
+        if image in rows:
+            problems.append(f"line {n}: image {image!r} already listed on line {rows[image].line}")
+            continue
+        if mask in masks_seen:
+            problems.append(f"line {n}: mask {mask!r} already listed on line {masks_seen[mask]}")
+            continue
+        rows[image] = TiffMetadata(image, mask, size, voxel, n)
+        masks_seen[mask] = n
+        if not np.isclose(voxel[0], voxel[1]):
+            uneven_xy.append(image)
+
+    if problems:
+        raise DataError(f"Invalid TIFF metadata file {path}:\n  " + "\n  ".join(problems))
+    if uneven_xy:
+        logger.warning(
+            "%s: X and Y voxel sizes differ for %d image(s), the anisotropy is taken relative to Y, "
+            "unequal XY sampling is not corrected for: %s",
+            path, len(uneven_xy), _listing(uneven_xy),
+        )
+    return rows
+
+
+def _read_tiff(path: Path, shape: tuple[int, ...], csv_path: Path, line: int):
+    data = tifffile.imread(path)
+    if tuple(data.shape) != shape:
+        raise DataError(
+            f"{path} has shape {tuple(data.shape)}, but {csv_path} (line {line}) gives its size as "
+            f"{'x'.join(str(s) for s in reversed(shape))} (X, Y, Z), i.e. shape {shape}"
+        )
+    return data
+
+
+def tiff_items(raw_dir: str | Path, masks_dir: str | Path, metadata_csv: str | Path) -> list[TrainItem]:
+    """One item per mask tiff in `masks_dir`, paired with the raw tiff with the same number.
+
+    TIFFs do not carry their voxel size reliably, so it comes from `metadata_csv` (see
+    `read_tiff_metadata()`): every paired raw image must have a row there, naming the same mask
+    file, else `DataError`. Each item gets the row's anisotropy (None for 2D images), and on
+    loading, the raw image and the mask must have the size the row gives.
+    """
+    metadata_csv = Path(metadata_csv)
+    metadata = read_tiff_metadata(metadata_csv)
     raw = _numbered_tiffs(Path(raw_dir), "raw images")
     masks = _numbered_tiffs(Path(masks_dir), "masks")
 
@@ -185,19 +325,37 @@ def tiff_items(raw_dir: str | Path, masks_dir: str | Path) -> list[TrainItem]:
             f"{len(unpaired)} mask file(s) in {masks_dir} have no raw image with the same number "
             f"in {raw_dir}: {_listing(unpaired)}"
         )
-    logger.info(
-        "%d mask(s) in %s paired with raw images in %s (%d raw images unused)",
-        len(masks), masks_dir, raw_dir, len(raw) - len(masks),
-    )
-    return [
-        TrainItem(
-            source=f"{raw[n]} + {masks[n]}",
-            key=n,
-            load_raw=functools.partial(tifffile.imread, raw[n]),
-            load_mask=functools.partial(tifffile.imread, masks[n]),
-        )
+    missing = [raw[n].name for n in masks if raw[n].name not in metadata]
+    mismatched = [
+        f"{raw[n].name} pairs with {masks[n].name}, but line {row.line} names {row.mask}"
         for n in masks
+        if (row := metadata.get(raw[n].name)) is not None and row.mask != masks[n].name
     ]
+    if missing or mismatched:
+        problems = []
+        if missing:
+            problems.append(f"{len(missing)} raw image(s) not listed: {_listing(missing)}")
+        if mismatched:
+            problems.append(f"{len(mismatched)} mask(s) differ from the pairing by number: {_listing(mismatched)}")
+        raise DataError(f"The TIFF metadata file {metadata_csv} does not match the files in "
+                        f"{raw_dir} and {masks_dir}:\n  " + "\n  ".join(problems))
+    logger.info(
+        "%d mask(s) in %s paired with raw images in %s (%d raw images unused), metadata from %s",
+        len(masks), masks_dir, raw_dir, len(raw) - len(masks), metadata_csv,
+    )
+    items = []
+    for n in masks:
+        row = metadata[raw[n].name]
+        items.append(
+            TrainItem(
+                source=f"{raw[n]} + {masks[n]}",
+                key=n,
+                load_raw=functools.partial(_read_tiff, raw[n], row.shape, metadata_csv, row.line),
+                load_mask=functools.partial(_read_tiff, masks[n], row.shape, metadata_csv, row.line),
+                anisotropy=row.anisotropy,
+            )
+        )
+    return items
 
 
 # ------------------------------------ OME-Zarr business ---------------------------------------
@@ -233,7 +391,9 @@ def zarr_items(
     The image and its labels must have the same shape: (N, Y, X) for N 2D images or
     (N, Z, Y, X) for N 3D images; a single image still comes with N = 1. Images whose labels are
     all zero count as not annotated and are skipped (cellpose could not learn from an empty mask
-    anyway).
+    anyway). For 3D images, every item's `anisotropy` is the voxel size along Z divided by the one
+    along Y, from the OME-Zarr metadata (a warning is logged if the Y and X voxel sizes differ);
+    for 2D images it is None.
     """
     url = str(url).rstrip("/")
     labels_url = f"{url}/labels/{labels_name}"
@@ -252,13 +412,26 @@ def zarr_items(
             f"the raw image at {url} has shape {raw.data.shape} (dims {raw.dims})"
         )
 
+    anisotropy = None
+    if raw.data.ndim == 4:
+        _n, z_dim, y_dim, x_dim = raw.dims
+        z_size, y_size, x_size = (float(raw.scale.get(d, 1.0)) for d in (z_dim, y_dim, x_dim))
+        anisotropy = z_size / y_size
+        if not np.isclose(y_size, x_size):
+            logger.warning(
+                "%s: voxel sizes along %r (%g) and %r (%g) differ; the anisotropy %g is taken "
+                "relative to %r, unequal XY sampling is not corrected for",
+                url, y_dim, y_size, x_dim, x_size, anisotropy, y_dim,
+            )
+
     # one pass over the labels to find the annotated images
     image_axes = tuple(range(1, labels.data.ndim))
     annotated = np.asarray((labels.data != 0).any(axis=image_axes).compute())
     indices = [int(i) for i in np.flatnonzero(annotated)]
     logger.info(
-        "%d of %d %dD images annotated in %s (axis %r)",
+        "%d of %d %dD images annotated in %s (axis %r)%s",
         len(indices), raw.data.shape[0], raw.data.ndim - 1, labels_url, raw.dims[0],
+        "" if anisotropy is None else f", anisotropy {anisotropy:g}",
     )
     if not indices:
         raise DataError(f"The labels at {labels_url} are all zero: nothing to train on")
@@ -269,6 +442,7 @@ def zarr_items(
             key=i,
             load_raw=functools.partial(_image_at, raw.data, i),
             load_mask=functools.partial(_image_at, labels.data, i),
+            anisotropy=anisotropy,
         )
         for i in indices
     ]
@@ -428,7 +602,6 @@ def _ortho_mask(item: TrainItem, axes, index: int, rows: int):
 
 def ortho_planes(
     items: Sequence[TrainItem],
-    anisotropy: float = 1.0,
     planes_per_orientation: int | None = 10,
     orientations: Sequence[str] = ORIENTATIONS,
     seed: int = 0,
@@ -439,20 +612,16 @@ def ortho_planes(
     For every 3D item and orientation (see `ORIENTATIONS`):
       - `planes_per_orientation` planes are picked at random (None: all of them),
         the default of 10 comes from the cellpose itself;
-      - ZY and ZX planes are upsampled along Z by `anisotropy` (Z voxel size / XY pixel size,
-        e.g. 5.0 for 1 um in YX and 5 um in Z): image linearly, mask nearest-neighbour;
+      - ZY and ZX planes are upsampled along Z by the item's own `anisotropy` (Z voxel size /
+        XY pixel size, e.g. 5.0 for 1 um in YX and 5 um in Z): image linearly, mask
+        nearest-neighbour; a 3D item without one, or with one below 1.0, raises `DataError`;
       - the mask is relabeled so that each connected piece of a cell is its own instance.
     2D items are passed through unchanged. Unlike `make_train.py`, planes are picked only among
     annotated ones (it makes images to annotate, here the annotation exists already), and they
     are not cropped (cellpose's training cuts its own random crops from every image, every
-    epoch). `seed` makes the random choices repeatable.
+    epoch). `seed` makes the random choices repeatable. The planes carry no anisotropy (None).
     The planes stay lazy; loading them in order reads each raw volume only once.
     """
-    if anisotropy < 1.0:
-        raise ValueError(
-            f"anisotropy must be >= 1.0 (Z voxel size / XY pixel size), got {anisotropy}; "
-            "cellpose only upsamples Z"
-        )
     unknown = [o for o in orientations if o not in _ORIENTATION_AXES]
     if unknown or not orientations:
         raise ValueError(f"orientations must be a non-empty subset of {ORIENTATIONS}, got {orientations}")
@@ -463,6 +632,7 @@ def ortho_planes(
     planes: list[TrainItem] = []
     counts = {o: 0 for o in orientations}
     n_volumes = 0
+    anisotropies: set[float] = set()
     for item in tqdm(items, desc="slicing", unit="image", disable=not progress):
         try:
             mask = np.asarray(item.load_mask())  # read once (a zarr volume is lazy until here)
@@ -472,6 +642,9 @@ def ortho_planes(
         if ndim != 3:
             planes.append(item)  # 2D (or invalid: reported when it is loaded)
             continue
+        anisotropy = item.anisotropy
+        _check_anisotropy(anisotropy, f"Training item {item.source}")
+        anisotropies.add(anisotropy)
         n_volumes += 1
         shape = tuple(mask.shape)
         for orientation in orientations:
@@ -493,9 +666,10 @@ def ortho_planes(
                     )
                 )
     logger.info(
-        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into %s planes (anisotropy %g)",
+        "%d item(s) -> %d 2D item(s): %d volume(s) sliced into %s planes (anisotropy %s)",
         len(items), len(planes), n_volumes,
-        ", ".join(f"{n} {o}" for o, n in counts.items()), anisotropy,
+        ", ".join(f"{n} {o}" for o, n in counts.items()),
+        ", ".join(f"{a:g}" for a in sorted(anisotropies)) or "-",
     )
     return planes
 
@@ -714,7 +888,8 @@ def segment(
     value it was given in a module-wide default); it should match what the model was trained with.
     A 3D image is segmented with `z_axis=0` and, unless given otherwise, `do_3D=True` (cellpose runs
     the 2D model on the YX, ZY and ZX planes and combines the flows; pass `anisotropy` for unequal
-    voxel sizes, or `do_3D=False, stitch_threshold=...` to stitch per-plane 2D masks instead).
+    voxel sizes, e.g. `anisotropy=item.anisotropy` of the item the image comes from, or
+    `do_3D=False, stitch_threshold=...` to stitch per-plane 2D masks instead).
     `gpu`: zero-based index of the CUDA card to run on; the model is moved there (and stays
     there afterwards). None keeps the device the model is on.
     """
