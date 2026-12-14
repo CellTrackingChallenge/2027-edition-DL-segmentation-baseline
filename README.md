@@ -22,7 +22,7 @@ The pixi environments:
 | environment | contents | for |
 |---|---|---|
 | `default` | everything, cellpose and PyTorch with CUDA (needs an NVIDIA driver for CUDA 13.2+) | training and segmentation |
-| `data` | Python, NumPy, tifffile, ngff-zarr, scikit-image, OpenCV; no cellpose, no PyTorch, no GPU | loading and preparing data only: `tiff_items()`, `zarr_items()`, `xy_planes()`, `ortho_planes()`, `materialize()` |
+| `data` | Python, NumPy, tifffile, ngff-zarr, scikit-image, OpenCV; no cellpose, no PyTorch, no GPU | loading and preparing data only: `tiff_items()`, `zarr_items()`, `npz_items()`, `xy_planes()`, `ortho_planes()`, `materialize()`, `save_npz()` |
 | `test`, `data-test` | the two above, plus pytest | `pixi run -e test test`; in `data-test` the model and GPU tests are skipped |
 
 In the `data` environment, `train()`, `segment()` and the model loaders raise an
@@ -262,6 +262,15 @@ images must have the listed sizes.
 
   Each image is 2D or 3D, in its own dtype and value range; cellpose normalizes it. Each
   item carries its anisotropy (Z voxel size / XY pixel size) as `item.anisotropy`.
+- **Saved datasets:** `save_npz(path, items, compress=False)` loads the items and saves
+  them into one NumPy `.npz` file (images, masks, sources, keys, anisotropies; no pickle);
+  `npz_items(path)` reads it back as items. A dataset prepared once (sampled, cut into
+  planes) can so be trained on again without redoing it:
+
+  ```python
+  save_npz("CHO_ortho.npz", ortho_planes(train_volumes))   # once
+  train_items = npz_items("CHO_ortho.npz")                 # any time later
+  ```
 - **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, ...)`, which stretches every
   volume by its own `item.anisotropy`.
 - **Dataset size:** `materialize()` (called by `train()`) logs the number of images and

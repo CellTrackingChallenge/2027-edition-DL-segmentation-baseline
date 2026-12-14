@@ -11,7 +11,8 @@ the less obvious details; skip them for the overview.
  ───────                     ────────────                       ────────────────       ────────
  TIFF folders ─ tiff_items() ─┐
                               ├─► [TrainItem, ...]  whole 2D or 3D images
- OME-Zarr ───── zarr_items() ─┘         │
+ OME-Zarr ───── zarr_items() ─┤         │
+ saved .npz ──── npz_items() ─┘         │
                                         │ 3D only: cut into 2D planes
                                         ▼
                           xy_planes() / ortho_planes()
@@ -57,6 +58,19 @@ concatenated, sliced, shuffled or split into train and test sets freely.
   called (`t` in CTC data). For 3D images, every item's `anisotropy` is the voxel size
   along Z divided by the one along Y, from the OME-Zarr metadata (a warning is logged if
   the Y and X voxel sizes differ: unequal XY sampling is not corrected for anywhere).
+
+- **`npz_items(path)`**: one item per image of a file written by **`save_npz(path,
+  items, compress=False)`**, which loads the items with `materialize()` (so the size
+  statistics are logged) and saves every image and mask, in its own dtype and shape, into
+  one NumPy `.npz` file, with each item's `source`, `key` and `anisotropy` (NaN for
+  `None`) and a format marker; nothing is pickled. The items keep their key and
+  anisotropy, and their source becomes `<path> [<i>] <original source>`. A dataset
+  prepared once (sampled, cut into planes, relabelled) can so be reused as it is.
+
+> [!NOTE]
+> **The open `.npz` file.** `npz_items()` items read through one `_NpzFile`, which opens
+> the file on first use and keeps it open: `np.load()` reads the whole zip directory, so
+> opening the file again for every one of thousands of arrays would be slow.
 
 > [!NOTE]
 > **What is read up front.** `zarr_items()` reads the whole labels image once, to find

@@ -659,3 +659,54 @@ def test_ortho_planes_checks_parameters(kwargs, message):
 
     with pytest.raises(ValueError, match=message):
         ortho_planes([], **kwargs)
+
+
+# ------------------------------------------------------------------ npz
+
+
+def test_save_npz_and_npz_items_round_trip(tmp_path, caplog):
+    from cellpose_data import npz_items, save_npz
+
+    raw2d = (_image() * 255).astype(np.uint8)
+    flat = TrainItem("flat", 3, lambda: raw2d, _mask)
+    raw3d, mask3d = _image((4, 32, 40)), np.stack([_mask(label=z + 1) for z in range(4)]).astype(np.uint32)
+    vol = TrainItem("vol", 8, lambda: raw3d, lambda: mask3d, 2.5)
+    with caplog.at_level("INFO", logger="cellpose_data"):
+        written = save_npz(tmp_path / "sub" / "set", [flat, vol], progress=False)
+    assert written == tmp_path / "sub" / "set.npz" and written.is_file()
+    assert "data to save into" in caplog.text and "2 image(s)" in caplog.text
+
+    items = npz_items(written)
+    assert [i.source for i in items] == [f"{written} [0] flat", f"{written} [1] vol"]
+    assert [i.key for i in items] == [3, 8] and [i.anisotropy for i in items] == [None, 2.5]
+    images, masks = materialize(items, progress=False)
+    expected = materialize([flat, vol], progress=False)
+    for a, b in zip(images + masks, expected[0] + expected[1]):
+        assert a.dtype == b.dtype and a.shape == b.shape
+        np.testing.assert_array_equal(a, b)
+    # saved 3D items can still be cut into planes
+    assert len(xy_planes(items[1:], progress=False)) == 4
+
+
+def test_save_npz_compressed_is_smaller(tmp_path):
+    from cellpose_data import npz_items, save_npz
+
+    items = [TrainItem(f"i{k}", k, lambda: _image((256, 256)), lambda: _mask((256, 256))) for k in range(3)]
+    plain = save_npz(tmp_path / "plain.npz", items, progress=False)
+    packed = save_npz(tmp_path / "packed.npz", items, compress=True, progress=False)
+    assert packed.stat().st_size < plain.stat().st_size
+    np.testing.assert_array_equal(npz_items(packed)[2].load()[1], _mask((256, 256)))
+
+
+def test_npz_items_refuses_other_files(tmp_path):
+    from cellpose_data import npz_items
+
+    with pytest.raises(DataError, match="Cannot read the saved dataset"):
+        npz_items(tmp_path / "missing.npz")
+    np.savez(tmp_path / "other.npz", a=np.zeros(3))
+    with pytest.raises(DataError, match="not written by save_npz"):
+        npz_items(tmp_path / "other.npz")
+    np.savez(tmp_path / "cut.npz", format=np.array("cellpose_data npz 1"), source=np.array(["a"]),
+             key=np.array([0]), anisotropy=np.array([np.nan]), image_000000=_image())
+    with pytest.raises(DataError, match="incomplete: missing mask_000000"):
+        npz_items(tmp_path / "cut.npz")

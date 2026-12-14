@@ -26,6 +26,10 @@ Sources:
 
 Every item carries its own `anisotropy` (None for 2D images); `ortho_planes()` uses it.
 
+A third source, `npz_items(path)`, reads back items saved with `save_npz(path, items)`: one NumPy
+`.npz` file with all the loaded images and masks, e.g. of a dataset prepared once and trained
+on repeatedly.
+
 Cellpose trains on 2D images only: `train()` refuses 3D items, which have to be broken into 2D
 planes before training, e.g. with `xy_planes(items)`, or `ortho_planes(items)` that prepares
 YX, ZY and ZX planes as cellpose's GUI tool `make_train.py` does. `segment()` takes both 2D and
@@ -758,6 +762,97 @@ def materialize(
         _last_mask.clear()
     logger.info("%s: %s", what, dataset_stats(images, masks))
     return images, masks
+
+
+# ------------------------------------ saved datasets (.npz) ---------------------------------------
+
+_NPZ_FORMAT = "cellpose_data npz 1"  # stored in the file, checked when reading it
+
+
+def _npz_keys(i: int) -> tuple[str, str]:
+    return f"image_{i:06d}", f"mask_{i:06d}"
+
+
+def save_npz(path: str | Path, items: Sequence[TrainItem], compress: bool = False,
+             progress: bool = True) -> Path:
+    """Load the items (with `materialize()`) and save them into one NumPy `.npz` file.
+
+    The file holds every image and mask in its own dtype and shape, plus each item's `source`,
+    `key` and `anisotropy`; no pickle is involved. `npz_items()` reads it back as items, so a
+    dataset prepared once (sampled, cut into planes, relabelled) can be trained on again.
+    All items are loaded into memory first. `compress=True` makes the file smaller (masks
+    compress very well) but writing and reading slower. `.npz` is appended to `path` if missing,
+    as NumPy does; returns the path written.
+    """
+    path = Path(path)
+    if path.suffix != ".npz":
+        path = path.with_name(path.name + ".npz")
+    images, masks = materialize(items, progress=progress, what=f"data to save into {path}")
+    arrays: dict[str, np.ndarray] = {}
+    for i, (image, mask) in enumerate(zip(images, masks)):
+        image_key, mask_key = _npz_keys(i)
+        arrays[image_key], arrays[mask_key] = image, mask
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (np.savez_compressed if compress else np.savez)(
+        path,
+        format=np.array(_NPZ_FORMAT),
+        source=np.array([item.source for item in items], dtype=str),
+        key=np.array([item.key for item in items], dtype=np.int64),
+        anisotropy=np.array([np.nan if item.anisotropy is None else item.anisotropy for item in items],
+                            dtype=np.float64),
+        **arrays,
+    )
+    logger.info("%d item(s) saved into %s (%.1f MiB)", len(items), path, path.stat().st_size / _MiB)
+    return path
+
+
+class _NpzFile:
+    """An `.npz` file opened once, on first use, and kept open: opening it for every item would
+    read the whole zip directory again each time (slow for files with many arrays)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._npz = None
+
+    def get(self, key: str) -> np.ndarray:
+        if self._npz is None:
+            self._npz = np.load(self.path)  # allow_pickle=False: never runs code from the file
+        return self._npz[key]
+
+
+def npz_items(path: str | Path) -> list[TrainItem]:
+    """One item per image of a file written by `save_npz()`, read lazily.
+
+    Each item keeps the `key` and `anisotropy` it was saved with; its `source` is
+    `<path> [<i>] <source it was saved with>`.
+    """
+    path = Path(path)
+    try:
+        with np.load(path) as npz:
+            files = set(npz.files)
+            if "format" not in files or str(npz["format"]) != _NPZ_FORMAT:
+                raise DataError(f"{path} was not written by save_npz() (no {_NPZ_FORMAT!r} marker)")
+            sources, keys, anisotropies = npz["source"], npz["key"], npz["anisotropy"]
+    except DataError:
+        raise
+    except Exception as e:
+        raise DataError(f"Cannot read the saved dataset {path}: {e}") from e
+    missing = [k for i in range(len(sources)) for k in _npz_keys(i) if k not in files]
+    if missing or not (len(sources) == len(keys) == len(anisotropies)):
+        raise DataError(f"The saved dataset {path} is incomplete: missing {_listing(missing)}")
+
+    npz_file = _NpzFile(path)
+    logger.info("%d item(s) in %s", len(sources), path)
+    return [
+        TrainItem(
+            source=f"{path} [{i}] {source}",
+            key=int(key),
+            load_raw=functools.partial(npz_file.get, _npz_keys(i)[0]),
+            load_mask=functools.partial(npz_file.get, _npz_keys(i)[1]),
+            anisotropy=None if np.isnan(anisotropy) else float(anisotropy),
+        )
+        for i, (source, key, anisotropy) in enumerate(zip(sources, keys, anisotropies))
+    ]
 
 
 # arguments that `train` sets itself; the `*_files` ones would make cellpose write
