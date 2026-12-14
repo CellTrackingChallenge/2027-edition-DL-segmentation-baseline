@@ -5,7 +5,7 @@ on Cell Tracking Challenge data, read either from folders of TIFFs or from OME-Z
 (local or remote, e.g. on S3).
 
 How the pieces fit together, from the data sources to cellpose, is described in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Setup
 
@@ -318,4 +318,4 @@ Problems in the data raise a `DataError` that names the offending image, problem
 models a `ModelError`.
 
 For the overall flow, the volume cache, the helper functions and the reasons behind them,
-see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+see [ARCHITECTURE.md](ARCHITECTURE.md).
