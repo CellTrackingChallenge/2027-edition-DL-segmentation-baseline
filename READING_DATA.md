@@ -120,3 +120,24 @@ CD.save_npz('raw_and_masks.npz', tiffs_2D, loaded=(r,m))
 tiffs_2D = CD.npz_items('raw_and_masks.npz')
 ```
 
+
+### Running the training
+
+```python
+# imgs_2D is all available as a list of 2D images (raw+mask)
+imgs_2D = tiffs_2D # see above
+
+rng = np.random.default_rng(0)
+order = rng.permutation(len(imgs_2D))
+
+# that is going to be split into 5% test and  95% train
+n_test = max(2, round(0.05 * len(imgs_2D)))
+test_2Ds = [ imgs_2D[i] for i in sorted(order[:n_test])]
+train_2Ds = [ imgs_2D[i] for i in sorted(order[n_test:])]
+
+# example uses zero-based GPU #2 -- see nvidia-smi listing
+# tune to your needs :)
+model = CD.load_builtin_model(gpu=2)
+train_res = CD.train(model, train_2Ds, test_2Ds, n_epochs=5, batch_size=50, model_name="30k-1500test_bs=50")
+```
+
