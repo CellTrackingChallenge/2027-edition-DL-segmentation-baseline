@@ -9,6 +9,7 @@ version = "0.1.0"
 convert = { cmd = "python convert.py ../raw ../masks ../data.ome.zarr", description = "raw+masks TIFF pairs -> OME-Zarr 0.6 directory, masks as labels (extra args: --only PREFIX..., --skip-existing)" }
 pack = { cmd = "python pack.py ../data.ome.zarr ../data.ozx", description = "OME-Zarr directory -> RFC-9 .ozx archive" }
 validate = { cmd = "python validate.py ../raw ../masks ../data.ozx", description = "Check .ozx metadata/layout and compare with source TIFFs (extra args: --only, --every N)" }
+metadata = { cmd = "python make_metadata.py ../raw ../masks ../metadata.csv", description = "raw+masks TIFF pairs + scales.yaml -> metadata CSV for cellpose_data.tiff_items() (extra args: --scales FILE)" }
 
 [dependencies]
 python = ">=3.11,<3.14"
