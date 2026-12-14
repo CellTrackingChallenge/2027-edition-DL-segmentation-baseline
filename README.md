@@ -9,7 +9,7 @@ is submitted to the CellPose API itself for network training.
 
 This is the code the Cell Tracking Challenge organizers will use for their own evaluation.
 
-Claude Opus 5.5 wrote most of the code, and @xulman reviewed it.
+Claude Opus 5.5 wrote most of the code, and [@xulman](https://github.com/xulman) reviewed it.
 
 Please leave an [issue](https://github.com/CellTrackingChallenge/2027-edition-DL-segmentation-baseline/issues)
 whenever you find anything odd 🙊🎯💉💖❕
@@ -69,6 +69,7 @@ import logging
 logging.basicConfig(level=logging.INFO)
 # NB: only a little more verbose logging
 
+import numpy as np
 import cellpose_data as CD
 
 # scans both folders to discover all available image (raw+mask) pairs
