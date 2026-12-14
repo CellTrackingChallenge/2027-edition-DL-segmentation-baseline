@@ -3,24 +3,24 @@
 This is [Cellpose-SAM (v4.2)](https://github.com/MouseLand/cellpose) DL-segmenation baseline for the
 ["ISBI 2027 Cell Tracking Challenge synthetic data challenge"](https://biomedicalimaging.org/2027/challenges/).
 
-One can find here the codebase for reading a training dataset that consists of
-2D and 3D image pairs (raw + instance segmenation masks) of varying sizes and
-that are submitted to the CellPose API itself for the network training.
+One can find here the codebase for reading and training on a dataset that consists of
+2D and 3D image pairs (raw + instance segmentation masks) of varying sizes. The dataset
+is submitted to the CellPose API itself for network training.
 
-This is the piece of code that the Cell Tracking Challenge organizers will use for their own evaluation.
+This is the code the Cell Tracking Challenge organizers will use for their own evaluation.
 
-#### Outline
+### Outline
 
-- The **central code snippet follows below**
-- An overview of how the pieces fit together, from the data sources to Cellpose, is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-- More examples of loading local/remote (OME-Zarr via S3) data is described in [docs/API_USAGE_EXAMPLES.md](docs/API_USAGE_EXAMPLES.md).
+- The **central code snippet follows below**.
+- An overview of how the pieces fit together, from the data sources to Cellpose, is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- More examples of loading local/remote (OME-Zarr via S3) data are described in [docs/API_USAGE_EXAMPLES.md](docs/API_USAGE_EXAMPLES.md).
 
 ## Installation
 
-This is a [pixi](https://pixi.prefix.dev/latest/) project. You can [grab the pixi from this webpage](https://pixi.prefix.dev/latest/#installation)
+This is a [pixi](https://pixi.prefix.dev/latest/) project. You can [grab pixi from this webpage](https://pixi.prefix.dev/latest/#installation)
 and follow the super simple installation procedure for your platform.
 
-Afterwards you clone this repository and install the pixi environment:
+Afterward, you clone this repository and install the pixi environment:
 
 ```bash
 git clone https://github.com/CellTrackingChallenge/2027-edition-DL-segmentation-baseline.git
@@ -29,7 +29,7 @@ pixi install --frozen
 ```
 
 This could take a little while because all required libraries, including
-PyTorch and CUDA, needs to be downloaded. The `--frozen` parameter should
+PyTorch and CUDA, need to be downloaded. The `--frozen` parameter should
 attempt to use the [versions pinned in this project](pixi.lock).
 
 The following command would enter the compute environment:
@@ -45,7 +45,9 @@ in this project -- try `pixi info`.
 ## The central code snippet
 
 The following piece of code will make Cellpose train and produce a model for
-the your prepared data. Just start the Python environment like this:
+your prepared data.
+
+Just start the Python environment:
 
 ```bash
 pixi s
@@ -64,7 +66,7 @@ logging.basicConfig(level=logging.INFO)
 
 import cellpose_data as CD
 
-# scans the both folders to discover all availalbe image (raw+mask) pairs
+# scans both folders to discover all available image (raw+mask) pairs
 imgs = CD.tiff_items('raw', 'masks', 'metadata.csv')
 
 # the training data `imgs` can be appended, e.g.:
@@ -77,18 +79,19 @@ imgs += CD.zarr_items('local/dir/data.ome.zarr/Fluo-N2DL-HeLa_02', 'masks')
 imgs_2D = CD.ortho_planes(imgs)
 # NB example output for CTC ST data:
 # INFO:cellpose_data:8515 item(s) -> 30007 2D item(s): 773 volume(s) sliced into 6805 YX, 7730 ZY, 7730 ZX planes (anisotropy 3.96825, 4.83092, 4.9505, 7.93651, 11.1111)
-# HERE, the LIMITS applies: <30k file count and <12 Gpx in total (for raw images)
+#
+# HERE ^^^^^^^, the LIMITS applies: <30k file count and <12 Gpx in total (for raw images)
 
+# prepare for training data split
 rng = np.random.default_rng(0)
 order = rng.permutation(len(imgs_2D))
 
-# that is going to be split into 15% test and 85% train, but not less than 5
+# and split into 15% test and 85% train, but not less than 5
 n_test = max(5, round(0.15 * len(imgs_2D)))
 test_2Ds = [ imgs_2D[i] for i in sorted(order[:n_test])]
 train_2Ds = [ imgs_2D[i] for i in sorted(order[n_test:])]
 
 # example uses zero-based GPU #2 -- see nvidia-smi listing
-# tune to your needs :)
 model = CD.load_builtin_model(gpu=2)
 train_res = CD.train(model, train_2Ds, test_2Ds, model_name="my_model_variant42")
 ```
