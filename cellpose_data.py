@@ -40,6 +40,7 @@ Loading and preparing the data needs neither cellpose nor PyTorch (the pixi envi
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import re
@@ -901,6 +902,8 @@ def train(
     Other keyword arguments go to `cellpose.train.train_seg` (n_epochs, learning_rate,
     batch_size, save_path, model_name, ...). Returns what `train_seg` returns:
     (model file path, train losses, test losses).
+    On a CUDA card, the peak GPU memory PyTorch used during training is logged at INFO level
+    when training ends, also when it fails (e.g. running out of GPU memory).
     """
     _require_cellpose("train()")
     from cellpose import train as cp_train
@@ -924,15 +927,42 @@ def train(
                 f"ortho_planes(): "
                 f"{_listing(volumes)}"
             )
-    return cp_train.train_seg(
-        model.net,
-        train_data=train_data,
-        train_labels=train_labels,
-        test_data=test_data,
-        test_labels=test_labels,
-        min_train_masks=1,
-        **train_seg_kwargs,
-    )
+    with _gpu_peak_memory(next(model.net.parameters()).device):
+        return cp_train.train_seg(
+            model.net,
+            train_data=train_data,
+            train_labels=train_labels,
+            test_data=test_data,
+            test_labels=test_labels,
+            min_train_masks=1,
+            **train_seg_kwargs,
+        )
+
+
+@contextlib.contextmanager
+def _gpu_peak_memory(device):
+    """Log the peak GPU memory PyTorch used on `device` within the block, also when it fails
+    (e.g. out of memory); does nothing for a non-CUDA device."""
+    if device.type != "cuda":
+        yield
+        return
+    import torch
+
+    torch.cuda.reset_peak_memory_stats(device)  # the peak starts from what is allocated now
+    outcome = "failed"
+    try:
+        yield
+        outcome = "done"
+    finally:
+        props = torch.cuda.get_device_properties(device)
+        logger.info(
+            "training %s, GPU %s (%s): peak %.1f MiB allocated by tensors, %.1f MiB reserved by "
+            "PyTorch, of %.1f MiB on the card",
+            outcome, device, props.name,
+            torch.cuda.max_memory_allocated(device) / _MiB,
+            torch.cuda.max_memory_reserved(device) / _MiB,
+            props.total_memory / _MiB,
+        )
 
 
 def segment(

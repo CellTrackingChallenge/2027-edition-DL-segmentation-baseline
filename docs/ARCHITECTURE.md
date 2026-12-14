@@ -203,7 +203,10 @@ Both return a `cellpose.models.CellposeModel`, the object `train()` and `segment
   2. creates `save_path` if needed (cellpose creates only its `models/` subfolder),
   3. loads the items with `materialize()` and refuses any that are still 3D,
   4. calls cellpose's `train_seg()` with the NumPy lists; other keyword arguments
-     (`n_epochs`, `learning_rate`, `save_path`, `model_name`, ...) go to it unchanged.
+     (`n_epochs`, `learning_rate`, `save_path`, `model_name`, ...) go to it unchanged,
+  5. on a CUDA card, logs the peak GPU memory PyTorch used during training (allocated
+     by tensors and reserved by PyTorch, and the card's total), also when training
+     fails, e.g. running out of GPU memory (`_gpu_peak_memory()`).
 
   It returns what `train_seg` returns: the saved model file, train losses, test losses.
 - **`segment(model, image, normalize=True, *, gpu=None, **kwargs)`**: one 2D or 3D NumPy

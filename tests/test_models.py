@@ -1,5 +1,7 @@
 """Tests that need cellpose and PyTorch: models, GPU handling, train(); skipped without them."""
 
+import re
+
 import numpy as np
 import pytest
 
@@ -118,6 +120,46 @@ def test_gpu_fixes_stale_recorded_device_without_moving():
     _to_gpu(model, 0)
     assert model.device == torch.device("cuda:0") and model.gpu is True
     assert next(model.net.parameters()) is weights
+
+
+def _fake_train_seg(calls):
+    def train_seg(net, **kwargs):
+        calls.append(kwargs)
+        if kwargs.get("n_epochs") == "boom":
+            raise RuntimeError("CUDA out of memory (pretend)")
+        device = next(net.parameters()).device
+        if device.type == "cuda":
+            x = torch.zeros((256, 1024, 1024), device=device)  # 1 GiB, raises the peak
+            del x
+        return "model_file", [1.0], [2.0]
+
+    return train_seg
+
+
+def test_train_logs_no_gpu_memory_on_cpu(monkeypatch, caplog):
+    from cellpose import train as cp_train
+
+    calls = []
+    monkeypatch.setattr(cp_train, "train_seg", _fake_train_seg(calls))
+    with caplog.at_level("INFO", logger="cellpose_data"):
+        assert train(_FakeModel(), [TrainItem("flat", 0, _image, _mask)])[0] == "model_file"
+    assert len(calls) == 1 and "peak" not in caplog.text
+
+
+@needs_cuda
+def test_train_logs_gpu_peak_memory_also_on_failure(monkeypatch, caplog):
+    from cellpose import train as cp_train
+
+    monkeypatch.setattr(cp_train, "train_seg", _fake_train_seg([]))
+    items = [TrainItem("flat", 0, _image, _mask)]
+    with caplog.at_level("INFO", logger="cellpose_data"):
+        train(_FakeModel(), items, gpu=0)
+    assert re.search(r"training done, GPU cuda:0 \(.*\): peak (\d+)\.\d MiB allocated", caplog.text)
+    assert float(re.search(r"peak ([\d.]+) MiB", caplog.text)[1]) >= 1024
+    caplog.clear()
+    with caplog.at_level("INFO", logger="cellpose_data"), pytest.raises(RuntimeError, match="out of memory"):
+        train(_FakeModel(), items, gpu=0, n_epochs="boom")
+    assert "training failed, GPU cuda:0" in caplog.text
 
 
 # ------------------------------------------------------------------ model loading

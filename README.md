@@ -266,7 +266,8 @@ images must have the listed sizes.
   volume by its own `item.anisotropy`.
 - **Dataset size:** `materialize()` (called by `train()`) logs the number of images and
   pixels, the largest image and the memory used, as loaded and as added by cellpose;
-  `dataset_stats(images, masks)` returns the same as a `DatasetStats`.
+  `dataset_stats(images, masks)` returns the same as a `DatasetStats`. On a CUDA card,
+  `train()` also logs the peak GPU memory used, also when training fails.
 - **Models:** `load_builtin_model(name)` (see `builtin_model_names()`) and `load_model(path)`.
 - **Training and segmentation:** `train(model, train_items, test_items, gpu=..., **train_seg_kwargs)`
   and `segment(model, image, gpu=..., **eval_kwargs)`. `gpu` is the zero-based CUDA card
