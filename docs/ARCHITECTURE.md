@@ -66,6 +66,10 @@ concatenated, sliced, shuffled or split into train and test sets freely.
   `None`) and a format marker; nothing is pickled. The items keep their key and
   anisotropy, and their source becomes `<path> [<i>] <original source>`. A dataset
   prepared once (sampled, cut into planes, relabelled) can so be reused as it is.
+  With `loaded=(images, masks)`, the result of an earlier `materialize(items)`,
+  `save_npz()` saves those arrays instead of loading the items again: it checks that the
+  counts match and runs `validate()` on every pair, and still takes `source`, `key` and
+  `anisotropy` from the items, which is why it takes the items and not the arrays alone.
 
 > [!NOTE]
 > **The open `.npz` file.** `npz_items()` items read through one `_NpzFile`, which opens

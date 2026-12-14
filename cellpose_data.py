@@ -773,8 +773,13 @@ def _npz_keys(i: int) -> tuple[str, str]:
     return f"image_{i:06d}", f"mask_{i:06d}"
 
 
-def save_npz(path: str | Path, items: Sequence[TrainItem], compress: bool = False,
-             progress: bool = True) -> Path:
+def save_npz(
+    path: str | Path,
+    items: Sequence[TrainItem],
+    compress: bool = False,
+    progress: bool = True,
+    loaded: tuple[Sequence[np.ndarray], Sequence[np.ndarray]] | None = None,
+) -> Path:
     """Load the items (with `materialize()`) and save them into one NumPy `.npz` file.
 
     The file holds every image and mask in its own dtype and shape, plus each item's `source`,
@@ -783,11 +788,28 @@ def save_npz(path: str | Path, items: Sequence[TrainItem], compress: bool = Fals
     All items are loaded into memory first. `compress=True` makes the file smaller (masks
     compress very well) but writing and reading slower. `.npz` is appended to `path` if missing,
     as NumPy does; returns the path written.
+
+    `loaded`: the (images, masks) that `materialize(items)` returned already, to save those
+    instead of loading the items again; they must be in the order of `items`, whose `source`,
+    `key` and `anisotropy` are still saved with them. They are checked with `validate()`.
     """
     path = Path(path)
     if path.suffix != ".npz":
         path = path.with_name(path.name + ".npz")
-    images, masks = materialize(items, progress=progress, what=f"data to save into {path}")
+    if loaded is None:
+        images, masks = materialize(items, progress=progress, what=f"data to save into {path}")
+    else:
+        images, masks = loaded
+        if not len(images) == len(masks) == len(items):
+            raise ValueError(
+                f"loaded holds {len(images)} image(s) and {len(masks)} mask(s), "
+                f"but {len(items)} item(s) are given: they must be the same items, in the same order"
+            )
+        if not items:
+            raise DataError("No training items given")
+        for item, image, mask in zip(items, images, masks):
+            validate(np.asarray(image), np.asarray(mask), item.source)
+        logger.info("data to save into %s: %s", path, dataset_stats(images, masks))
     arrays: dict[str, np.ndarray] = {}
     for i, (image, mask) in enumerate(zip(images, masks)):
         image_key, mask_key = _npz_keys(i)

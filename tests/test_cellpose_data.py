@@ -688,6 +688,28 @@ def test_save_npz_and_npz_items_round_trip(tmp_path, caplog):
     assert len(xy_planes(items[1:], progress=False)) == 4
 
 
+def test_save_npz_from_loaded_arrays(tmp_path):
+    from cellpose_data import npz_items, save_npz
+
+    calls = {}
+    raw3d, mask3d = _image((3, 32, 40)), np.stack([_mask()] * 3)
+    items = [_volume_item(raw3d, mask3d, "v1", calls, anisotropy=2.0), _volume_item(raw3d, mask3d, "v2", calls)]
+    loaded = materialize(items, progress=False)
+    calls.clear()
+    written = save_npz(tmp_path / "set.npz", items, loaded=loaded)
+    assert calls == {}  # nothing loaded again
+    back = npz_items(written)
+    assert [i.source for i in back] == [f"{written} [0] v1", f"{written} [1] v2"]
+    assert [i.anisotropy for i in back] == [2.0, 1.0]
+    np.testing.assert_array_equal(back[1].load()[1], mask3d)
+
+    with pytest.raises(ValueError, match=r"1 image\(s\) and 2 mask\(s\), but 2 item\(s\)"):
+        save_npz(tmp_path / "bad.npz", items, loaded=(loaded[0][:1], loaded[1]))
+    with pytest.raises(DataError, match=r"(?s)v2.*mask must have an integer dtype"):
+        save_npz(tmp_path / "bad.npz", items, loaded=(loaded[0], [loaded[1][0], loaded[1][1] * 0.5]))
+    assert not (tmp_path / "bad.npz").exists()
+
+
 def test_save_npz_compressed_is_smaller(tmp_path):
     from cellpose_data import npz_items, save_npz
 

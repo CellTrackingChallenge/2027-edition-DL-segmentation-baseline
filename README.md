@@ -271,6 +271,9 @@ images must have the listed sizes.
   save_npz("CHO_ortho.npz", ortho_planes(train_volumes))   # once
   train_items = npz_items("CHO_ortho.npz")                 # any time later
   ```
+
+  Already loaded the items with `materialize(items)`? Pass the result as
+  `save_npz(path, items, loaded=(images, masks))` and they are not loaded again.
 - **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, ...)`, which stretches every
   volume by its own `item.anisotropy`.
 - **Dataset size:** `materialize()` (called by `train()`) logs the number of images and
