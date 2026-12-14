@@ -9,6 +9,11 @@ is submitted to the CellPose API itself for network training.
 
 This is the code the Cell Tracking Challenge organizers will use for their own evaluation.
 
+Claude Opus 5.5 wrote most of the code, and @xulman reviewed it.
+
+Please leave an [issue](https://github.com/CellTrackingChallenge/2027-edition-DL-segmentation-baseline/issues)
+whenever you find anything odd 🙊🎯💉💖❕
+
 ### Outline
 
 - The **central code snippet follows below**.
@@ -80,7 +85,7 @@ imgs_2D = CD.ortho_planes(imgs)
 # NB example output for CTC ST data:
 # INFO:cellpose_data:8515 item(s) -> 30007 2D item(s): 773 volume(s) sliced into 6805 YX, 7730 ZY, 7730 ZX planes (anisotropy 3.96825, 4.83092, 4.9505, 7.93651, 11.1111)
 #
-# HERE ^^^^^^^, the LIMITS applies: <30k file count and <12 Gpx in total (for raw images)
+# 👉 HERE ^^^^^^^, the LIMITS applies: <30k file count and <12 Gpx in total (for raw images)
 
 # prepare for training data split
 rng = np.random.default_rng(0)
