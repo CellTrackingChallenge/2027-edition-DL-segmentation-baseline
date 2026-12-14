@@ -249,6 +249,35 @@ Every paired raw image must be listed, with the mask it is paired with; the anis
 of a 3D image is its Z voxel size / Y voxel size (here 0.200 / 0.124 ≈ 1.61), and the
 images must have the listed sizes.
 
+## Writing out the all actual training data
+
+This is **not mandatory**, it's merely a debug, and perhaps a target to "pickle-in/out".
+
+```python
+import tifffile as T
+
+# variant 1.
+# loop over all actual 2D images (which would instantiate them again)
+# but(!) it can produce _a lot_ files
+for i,img in enumerate(tiffs_2D):
+    T.imwrite(f"raw{i}.tif", img.load_raw())
+    T.imwrite(f"mask{i}.tif", img.load_mask())
+
+# variant 2. -- when materialize() has been executed
+# but(!) it can produce _a lot_ files
+r,m = tiffs_2D_inMem
+for i,img in enumerate(r):
+    T.imwrite(f"raw{i}.tif", img)
+    T.imwrite(f"mask{i}.tif", m[i])
+
+# variant 3. -- the best variant for debug:
+r,m = tiffs_2D_inMem # repeated, see above
+CD.save_npz('raw_and_masks.npz', tiffs_2D, loaded=(r,m))
+# NB: the last param allows to reuse the materialized arrays (and not materialize the input again)
+# counter part:
+tiffs_2D = CD.npz_items('raw_and_masks.npz')
+```
+
 ## What `cellpose_data.py` offers
 
 - **Training items**, loaded lazily, from either source:
