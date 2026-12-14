@@ -364,7 +364,9 @@ def xy_planes(items: Sequence[TrainItem], progress: bool = True) -> list[TrainIt
 
 def split_disconnected(mask: np.ndarray) -> np.ndarray:
     """Give every 8-connected piece of every label its own label (skimage's `label()`, as
-    cellpose's `make_train.py` does).
+    cellpose's `make_train.py` intends: it relabels each crop, but the only call that saves
+    the masks sits in its `except ImportError:` branch, so with scikit-image installed the
+    relabelled crop is dropped, and without it the masks are saved unrelabelled).
 
     A cell cut by a plane can fall apart into separate pieces; cellpose computes one flow field
     per label, so the pieces must not share a label. Touching pixels of different labels stay

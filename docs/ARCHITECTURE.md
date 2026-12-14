@@ -113,9 +113,11 @@ Each function works in two phases:
 
 > [!TIP]
 > **Helpers.**
-> - `split_disconnected(mask)` (scikit-image's `label()`, as `make_train.py` uses it):
->   a cell cut by a plane can fall apart into pieces; cellpose computes one flow field
->   per label, so every piece gets its own label. Both functions apply it to every plane.
+> - `split_disconnected(mask)` (scikit-image's `label()`, as `make_train.py` intends to
+>   use it): a cell cut by a plane can fall apart into pieces; cellpose computes one flow
+>   field per label, so every piece gets its own label. Both functions apply it to every
+>   plane. cellpose's training itself does not split pieces (`labels_to_flows()` only
+>   renumbers labels), so this has to happen here.
 > - `_linear_rows()` stretches an image plane along its rows with OpenCV's linear
 >   interpolation, as cellpose resizes, casting dtypes OpenCV cannot handle to float32.
 > - `_nearest_rows()` stretches a mask plane with exact nearest-neighbour row picking in
@@ -124,8 +126,11 @@ Each function works in two phases:
 > [!NOTE]
 > **Deviations from `make_train.py`.** Planes are picked only among annotated ones (the
 > GUI tool makes images to *be* annotated); `anisotropy` below 1 is an error, not
-> ignored; and planes are not cropped, because cellpose's training cuts its own random
-> crops from every image, every epoch.
+> ignored; planes are not cropped, because cellpose's training cuts its own random
+> crops from every image, every epoch; and masks are really relabelled: in `make_train.py`
+> the only call that saves the masks sits in the `except ImportError:` branch of the
+> relabelling, so with scikit-image installed the relabelled crop is dropped (no masks
+> are written), and without it the masks are saved unrelabelled.
 
 > [!TIP]
 > **Which one?** `ortho_planes()` gives the network views across Z too, which helps 3D

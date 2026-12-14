@@ -73,7 +73,10 @@ print(f"{test_items[0].source}: {masks.max()} cells found, {len(np.unique(truth)
 The image is a series of 3D images (`tzyx`). cellpose trains on 2D images only, so each
 volume is cut into 2D planes the way cellpose's GUI tool `make_train.py` does it (see
 `ortho_planes()`): YX planes, and ZY and ZX planes stretched along Z by the anisotropy
-(Z voxel size / XY pixel size, read here from the OME-Zarr metadata). The test volumes
+(Z voxel size / XY pixel size, read here from the OME-Zarr metadata). A cell cut by a
+plane can fall apart into pieces; each piece gets its own label (`split_disconnected()`),
+since cellpose computes one flow field per label. `make_train.py` means to do the same,
+but in its current code the relabelled masks never get saved. The test volumes
 are held out *before* the cutting, so no plane of a test volume is trained on.
 
 ```python
