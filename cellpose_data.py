@@ -677,13 +677,72 @@ def ortho_planes(
 # ------------------------------------ to cellpose ---------------------------------------
 
 
+# host memory cellpose's `train_seg` adds per pixel of training data: each image becomes a
+# 3-channel float32 array (12 B) and each mask a 4-channel float32 array of flow targets (16 B)
+_CELLPOSE_BYTES_PER_PIXEL = 3 * 4 + 4 * 4
+_MiB = 1024**2
+
+
+@dataclass(frozen=True)
+class DatasetStats:
+    """How large a loaded dataset is: pixel counts and memory (see `dataset_stats()`)."""
+
+    n_images: int
+    n_pixels: int  # all images together (voxels, for 3D images)
+    largest_shape: tuple[int, ...]  # shape of the image with the most pixels
+    image_bytes: int  # the images as loaded, in their own dtypes
+    mask_bytes: int  # the masks as loaded, in their own dtypes
+
+    @property
+    def largest_pixels(self) -> int:
+        return int(np.prod(self.largest_shape)) if self.largest_shape else 0
+
+    @property
+    def loaded_bytes(self) -> int:
+        return self.image_bytes + self.mask_bytes
+
+    @property
+    def cellpose_bytes(self) -> int:
+        """Estimate of the host memory cellpose's `train_seg` adds on top of the loaded data:
+        images as 3-channel float32 plus flow targets as 4-channel float32, 28 B per pixel."""
+        return self.n_pixels * _CELLPOSE_BYTES_PER_PIXEL
+
+    def __str__(self) -> str:
+        return (
+            f"{self.n_images} image(s), {self.n_pixels:,} pixels ({self.n_pixels / 1e6:.2f} Mpx), "
+            f"largest {'x'.join(map(str, self.largest_shape))} ({self.largest_pixels:,} pixels); "
+            f"loaded {self.loaded_bytes / _MiB:.1f} MiB (images {self.image_bytes / _MiB:.1f} + "
+            f"masks {self.mask_bytes / _MiB:.1f}), cellpose's train_seg adds "
+            f"~{self.cellpose_bytes / _MiB:.1f} MiB more"
+        )
+
+
+def dataset_stats(images: Sequence[np.ndarray], masks: Sequence[np.ndarray]) -> DatasetStats:
+    """Pixel counts and memory of loaded images and masks (e.g. from `materialize()`).
+
+    Where the memory goes in cellpose's `train_seg`: the whole dataset stays in host RAM (as
+    loaded, plus `cellpose_bytes`); the GPU holds the network, one batch of random crops
+    (`batch_size` x 3 x 256 x 256 for cpsam, whatever the dataset size) and, while the flow
+    targets are computed before training, one image at a time (so the largest image counts).
+    """
+    largest = max(images, key=lambda a: a.size, default=None)
+    return DatasetStats(
+        n_images=len(images),
+        n_pixels=int(sum(a.size for a in images)),
+        largest_shape=tuple(largest.shape) if largest is not None else (),
+        image_bytes=int(sum(a.nbytes for a in images)),
+        mask_bytes=int(sum(a.nbytes for a in masks)),
+    )
+
+
 def materialize(
-    items: Sequence[TrainItem], progress: bool = True
+    items: Sequence[TrainItem], progress: bool = True, what: str = "data"
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Load and validate all items: (images, masks) as cellpose's `train_seg` takes them.
 
     Afterwards, the volumes that the planes of `xy_planes`/`ortho_planes` were cut from are no
-    longer held in memory.
+    longer held in memory. The size of the loaded data (`dataset_stats()`) is logged at INFO
+    level, headed by `what` (e.g. "training data").
     """
     if not items:
         raise DataError("No training items given")
@@ -696,6 +755,7 @@ def materialize(
     finally:  # loading done (or failed): free the last volumes the plane loaders cached
         _last_raw.clear()
         _last_mask.clear()
+    logger.info("%s: %s", what, dataset_stats(images, masks))
     return images, masks
 
 
@@ -853,8 +913,8 @@ def train(
     if train_seg_kwargs.get("save_path") is not None:  # cellpose only creates `<save_path>/models`
         Path(train_seg_kwargs["save_path"]).mkdir(parents=True, exist_ok=True)
 
-    train_data, train_labels = materialize(train_items)
-    test_data, test_labels = materialize(test_items) if test_items else (None, None)
+    train_data, train_labels = materialize(train_items, what="training data")
+    test_data, test_labels = materialize(test_items, what="test data") if test_items else (None, None)
     for role, items, data in (("training", train_items, train_data), ("test", test_items, test_data)):
         volumes = [item.source for item, image in zip(items or (), data or ()) if image.ndim != 2]
         if volumes:

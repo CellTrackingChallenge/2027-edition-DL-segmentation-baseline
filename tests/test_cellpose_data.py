@@ -368,6 +368,23 @@ def test_tiff_and_zarr_give_identical_arrays(tmp_path):
         np.testing.assert_array_equal(a, b)
 
 
+def test_dataset_stats_and_materialize_logs_them(caplog):
+    from cellpose_data import dataset_stats
+
+    images = [np.zeros((10, 20), np.uint8), np.zeros((30, 40), np.float32)]
+    masks = [np.zeros((10, 20), np.uint16), np.zeros((30, 40), np.uint32)]
+    st = dataset_stats(images, masks)
+    assert (st.n_images, st.n_pixels, st.largest_shape, st.largest_pixels) == (2, 1400, (30, 40), 1200)
+    assert (st.image_bytes, st.mask_bytes, st.loaded_bytes) == (200 + 4800, 400 + 4800, 10200)
+    assert st.cellpose_bytes == 1400 * 28
+    assert "2 image(s), 1,400 pixels" in str(st) and "largest 30x40" in str(st)
+
+    items = [TrainItem(f"i{k}", k, lambda a=a: a, lambda m=m: m + 1) for k, (a, m) in enumerate(zip(images, masks))]
+    with caplog.at_level("INFO", logger="cellpose_data"):
+        materialize(items, progress=False, what="training data")
+    assert "training data: 2 image(s), 1,400 pixels" in caplog.text
+
+
 def test_materialize_empty():
     with pytest.raises(DataError, match="No training items"):
         materialize([])

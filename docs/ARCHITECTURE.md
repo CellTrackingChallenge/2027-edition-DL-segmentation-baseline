@@ -152,8 +152,13 @@ Each function works in two phases:
 
 - **`TrainItem.load()`** calls the two loaders, turns the results into NumPy and checks
   them with `validate()`. Errors while reading become a `DataError` naming the item.
-- **`materialize(items)`** loads all items in order into two lists, images and masks,
-  as cellpose's `train_seg` takes them, and then clears the volume caches.
+- **`materialize(items, what="data")`** loads all items in order into two lists, images
+  and masks, as cellpose's `train_seg` takes them, then clears the volume caches and logs
+  the size of what it loaded (`dataset_stats()`, headed by `what`; `train()` passes
+  "training data" and "test data").
+- **`dataset_stats(images, masks)`** returns a `DatasetStats`: the number of images, the
+  total number of pixels, the shape of the largest image, the bytes of the images and
+  masks as loaded, and `cellpose_bytes`, an estimate of what `train_seg` adds on top.
 - **`validate(image, mask)`** is the data contract: 2D or 3D, the same shape, a raw image
   of an integer or (finite) float dtype in any value range, an integer mask without
   negative labels. It lists every problem found, not just the first.
@@ -166,8 +171,14 @@ Each function works in two phases:
 > [!NOTE]
 > **What is in memory when.** Before `train()`: nothing but the items. While loading: the
 > planes loaded so far, plus one raw and one mask volume in the cache. After loading:
-> only the planes. Then cellpose adds its own normalized copies and flow fields, a few
-> times the size of the planes.
+> only the planes. Then cellpose adds its own normalized copies and flow fields: each
+> image as 3-channel float32 and each mask as 4-channel float32 flow targets, 28 bytes per
+> pixel (`DatasetStats.cellpose_bytes`), all in host RAM.
+>
+> **And on the GPU?** Not the dataset: the network, one batch of random crops
+> (`batch_size` × 3 × 256 × 256 for cpsam) and, while the flow targets are computed before
+> training, one image at a time. So the total pixel count limits host RAM, while on the
+> GPU it is the largest single image and `batch_size` that count.
 
 ## 4. Models
 

@@ -264,6 +264,9 @@ images must have the listed sizes.
   item carries its anisotropy (Z voxel size / XY pixel size) as `item.anisotropy`.
 - **3D → 2D:** `xy_planes(items)` and `ortho_planes(items, ...)`, which stretches every
   volume by its own `item.anisotropy`.
+- **Dataset size:** `materialize()` (called by `train()`) logs the number of images and
+  pixels, the largest image and the memory used, as loaded and as added by cellpose;
+  `dataset_stats(images, masks)` returns the same as a `DatasetStats`.
 - **Models:** `load_builtin_model(name)` (see `builtin_model_names()`) and `load_model(path)`.
 - **Training and segmentation:** `train(model, train_items, test_items, gpu=..., **train_seg_kwargs)`
   and `segment(model, image, gpu=..., **eval_kwargs)`. `gpu` is the zero-based CUDA card
