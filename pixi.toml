@@ -4,8 +4,8 @@ repository = "https://github.com/xulman/2027-edition-DL-segmentation-baseline"
 channels = ["conda-forge"]
 name = "cellpose_baseline"
 platforms = [
-    { name = "linux-64-cuda", platform = "linux-64", cuda = "13.2" },
-    { name = "win-64-cuda", platform = "win-64", cuda = "13.2" },
+    { name = "linux-64-cuda", subdir = "linux-64", cuda = "13.2" },
+    { name = "win-64-cuda", subdir = "win-64", cuda = "13.2" },
     "linux-64", "win-64"
 ]
 version = "0.1.0"
