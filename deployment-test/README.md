@@ -10,7 +10,7 @@ An already installed pixi upgrades itself:
 pixi --version                      # check what you have
 pixi self-update                    # upgrade to the latest release
 
-# PREFERRED:
+# ❗ PREFERRED:
 pixi self-update --version 0.87.0   # pin to exactly this version
 ```
 
@@ -25,9 +25,10 @@ There are two GPU environments; pick **one** that matches the hosting machine:
 
 `nvidia-smi` shows the highest CUDA version the installed driver supports (top right corner).
 
-❗👉 Install and enter the chosen environment, e.g.:
+👉 Install and enter the chosen environment, e.g.:
 
 ```bash
+❗
 pixi s -e gpu13 --frozen
 ```
 
@@ -40,7 +41,7 @@ pixi run -e gpu13 python deployment-test/test_cuda_cellpose.py
 ```
 
 The script checks that PyTorch sees CUDA, that the default Cellpose model sits on a GPU, and
-that segmenting Fiji's Blobs image ([`deployment-test/data/blobs.gif`](data/blobs.gif))
+that segmenting Fiji's Blobs image ([`data/blobs.gif`](data/blobs.gif))
 reproduces stored reference labels. The first run downloads the Cellpose model weights (~1 GB).
 
 What to look for in the output:
