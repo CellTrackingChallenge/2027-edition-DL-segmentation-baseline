@@ -1,14 +1,14 @@
 # Deployment
 
-## 1. Get the most recent pixi (0.87.0)
+## 1. Get a recent pixi (0.87.0)
 
-The GPU environments rely on pixi's CUDA-aware platforms, so use pixi **0.87.0** or newer.
+The GPU environments rely on pixi's CUDA-aware platforms, so use pixi **0.87.0** (or newer) -- at this version, the project setup (`pixi.toml`) was created.
 An already installed pixi upgrades itself:
 
 ```bash
 pixi --version                      # check what you have
 pixi self-update                    # upgrade to the latest release
-pixi self-update --version 0.87.0   # or pin to exactly this version
+pixi self-update --version 0.87.0   # PREFERRED: pin to exactly this version
 ```
 
 ## 2. Choose and install one environment
@@ -22,14 +22,13 @@ There are two GPU environments; pick **one** that matches the hosting machine:
 
 `nvidia-smi` shows the highest CUDA version the installed driver supports (top right corner).
 
-Install and enter the chosen environment, e.g.:
+❗👉 Install and enter the chosen environment, e.g.:
 
 ```bash
 pixi s -e gpu13 --frozen
 ```
 
-`--frozen` installs exactly the versions pinned in [`pixi.lock`](pixi.lock), without re-solving,
-so every deployment gets identical packages.
+`--frozen` installs exactly the versions pinned in [`pixi.lock`](pixi.lock), without re-solving, so every deployment gets identical packages (theoretically...).
 
 ## 3. Test the deployment
 
