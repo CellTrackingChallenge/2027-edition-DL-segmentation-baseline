@@ -1,61 +1,46 @@
 [workspace]
-authors = ["Vladimír Ulman <ulman@fi.muni.cz>"]
+authors = ["Vladimir Ulman <ulman@fi.muni.cz>"]
 repository = "https://github.com/xulman/2027-edition-DL-segmentation-baseline"
 channels = ["conda-forge"]
 name = "cellpose_baseline"
 platforms = [
-    { name = "linux-64-cuda", subdir = "linux-64", cuda = "13.2" },
-    { name = "win-64-cuda", subdir = "win-64", cuda = "13.2" },
-    "linux-64", "win-64"
+    { name = "linux-64-cuda12", subdir = "linux-64", cuda = { driver = "12.6", arch = "6" } },
+    { name = "win-64-cuda12",   subdir = "win-64",   cuda = { driver = "12.6", arch = "6" } },
+    { name = "linux-64-cuda13", subdir = "linux-64", cuda = { driver = "13.2", arch = "8" } },
+    { name = "win-64-cuda13",   subdir = "win-64",   cuda = { driver = "13.2", arch = "8" } },
+    'win-64', "linux-64",
 ]
-version = "0.1.0"
+version = "0.2.0"
 
 [tasks]
 
-# what loading and preparing the data needs: every environment has it
 [dependencies]
-python = ">=3.15.2,<3.16"
-numpy = ">=2.5.5,<3"
-tqdm = ">=4.70.1,<5"
-tifffile = ">=2026.11.26,<2027"
-imagecodecs = ">=2026.11.11,<2027"
+python = ">=3.14.10,<3.16"
 scikit-image = ">=0.26.0,<0.27"
 
 [pypi-dependencies]
-ngff-zarr = { version = ">=0.53.0, <0.54", extras = ["remote"] }
-opencv-python-headless = ">=5.1.0.95, <6"
+ngff-zarr = { version = ">=0.55.0, <0.56", extras = ["remote"] }
+cellpose = { git = "https://github.com/MouseLand/cellpose.git", rev = "v4.2.1.1" }
 
-# training and segmentation: cellpose with PyTorch on CUDA
-[feature.cellpose]
-platforms = ["linux-64-cuda", "win-64-cuda"]
 
-[feature.cellpose.dependencies]
+[feature.cuda12]
+platforms = ["win-64-cuda12", "linux-64-cuda12"]
+
+[environments.gpu12]
+features = ["cuda12"]
+
+[environments.gpu12.dependencies]
+pytorch-gpu = ">=2.13.0,<3"
+torchvision = "==0.28.0"
+
+
+[feature.cuda13]
+platforms = ["win-64-cuda13", "linux-64-cuda13"]
+
+[environments.gpu13]
+features = ["cuda13"]
+
+[environments.gpu13.dependencies]
 pytorch-gpu = ">=2.15.0,<3"
-torchvision = ">=0.29.2,<0.30"
-
-[feature.cellpose.pypi-dependencies]
-cellpose = { git = "https://github.com/MouseLand/cellpose.git", branch = "main" }
-
-# data only: no cellpose, no PyTorch, no GPU
-[feature.data]
-platforms = ["linux-64", "win-64"]
-
-[feature.data.dependencies]
-# for local rendering of .md files using GH styles...
-grip = ">=4.6.2,<5"
-
-[feature.test]
-platforms = ["linux-64", "win-64"]
-
-[feature.test.dependencies]
-pytest = ">=9.2.0,<10"
-
-[feature.test.tasks]
-test = "pytest -q tests"
-
-[environments]
-default = ["cellpose"]
-test = ["cellpose", "test"]
-data = ["data"]
-data-test = ["data", "test"]
+torchvision = "==0.29.2"
 
