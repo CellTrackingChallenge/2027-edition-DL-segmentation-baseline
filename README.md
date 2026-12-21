@@ -7,7 +7,7 @@ One can find here the codebase for reading and training on a dataset that consis
 2D and 3D image pairs (raw + instance segmentation masks) of varying sizes. The dataset
 is submitted to the CellPose API itself for network training.
 
-This is the code the Cell Tracking Challenge organizers will use for their own evaluation.
+The Cell Tracking Challenge organizers will use this code for their own evaluation.
 
 Claude Opus 5.5 wrote most of the code, and [@xulman](https://github.com/xulman) reviewed it.
 
@@ -16,7 +16,7 @@ whenever you find anything odd 🙊🎯💉💖❕
 
 ### Outline
 
-- Installation, [and verification it runs well](deployment-test/README.md)
+- Installation, [and verification that it runs well](deployment-test/README.md)
 - The **central code snippet follows below**.
 - An overview of how the pieces fit together, from the data sources to Cellpose, is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - More examples of loading local/remote (OME-Zarr via S3) data are described in [docs/API_USAGE_EXAMPLES.md](docs/API_USAGE_EXAMPLES.md).
@@ -43,11 +43,11 @@ To be on the safe side, [we provide a small verification suite](deployment-test/
 The following command would enter the compute environment:
 
 ```bash
-pixi shell
+pixi shell -e gpu13
 ```
 
-However, [more environments](docs/API_USAGE_EXAMPLES.md) are available
-in this project -- try `pixi info`.
+However, [more environments](deployment-test/README.md#2-choose-and-install-one-environment) are available
+in this project — also try `pixi info`.
 
 
 ## The central code snippet
@@ -58,11 +58,11 @@ your prepared data.
 Just start the Python environment:
 
 ```bash
-pixi s
+pixi s -e gpu13 --frozen
 python
 
 # or
-pixi run python
+pixi run -e gpu13 --frozen python
 ```
 
 And then use the following code:
