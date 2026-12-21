@@ -2,13 +2,16 @@
 
 ## 1. Get a recent pixi (0.87.0)
 
-The GPU environments rely on pixi's CUDA-aware platforms, so use pixi **0.87.0** (or newer) -- at this version, the project setup (`pixi.toml`) was created.
+The GPU environments rely on pixi's CUDA-aware platforms, so use pixi **0.87.0** (or
+newer) -- at this version, the project setup ([`pixi.toml`](../pixi.toml)) was created.
 An already installed pixi upgrades itself:
 
 ```bash
 pixi --version                      # check what you have
 pixi self-update                    # upgrade to the latest release
-pixi self-update --version 0.87.0   # PREFERRED: pin to exactly this version
+
+# PREFERRED:
+pixi self-update --version 0.87.0   # pin to exactly this version
 ```
 
 ## 2. Choose and install one environment
@@ -28,7 +31,7 @@ There are two GPU environments; pick **one** that matches the hosting machine:
 pixi s -e gpu13 --frozen
 ```
 
-`--frozen` installs exactly the versions pinned in [`pixi.lock`](pixi.lock), without re-solving, so every deployment gets identical packages (theoretically...).
+`--frozen` installs exactly the versions pinned in [`pixi.lock`](../pixi.lock), without re-solving, so every deployment gets identical packages (theoretically...).
 
 ## 3. Test the deployment
 
@@ -37,7 +40,7 @@ pixi run -e gpu13 python deployment-test/test_cuda_cellpose.py
 ```
 
 The script checks that PyTorch sees CUDA, that the default Cellpose model sits on a GPU, and
-that segmenting Fiji's Blobs image ([`deployment-test/data/blobs.gif`](deployment-test/data/blobs.gif))
+that segmenting Fiji's Blobs image ([`deployment-test/data/blobs.gif`](data/blobs.gif))
 reproduces stored reference labels. The first run downloads the Cellpose model weights (~1 GB).
 
 What to look for in the output:

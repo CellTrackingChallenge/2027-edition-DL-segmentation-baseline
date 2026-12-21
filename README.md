@@ -16,6 +16,7 @@ whenever you find anything odd 🙊🎯💉💖❕
 
 ### Outline
 
+- Installation, [and verification it runs well](deployment-test/README.md)
 - The **central code snippet follows below**.
 - An overview of how the pieces fit together, from the data sources to Cellpose, is described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - More examples of loading local/remote (OME-Zarr via S3) data are described in [docs/API_USAGE_EXAMPLES.md](docs/API_USAGE_EXAMPLES.md).
@@ -30,12 +31,14 @@ Afterward, you clone this repository and install the pixi environment:
 ```bash
 git clone https://github.com/CellTrackingChallenge/2027-edition-DL-segmentation-baseline.git
 cd 2027-edition-DL-segmentation-baseline
-pixi install --frozen
+pixi install -e gpu13 --frozen
 ```
 
 This could take a little while because all required libraries, including
 PyTorch and CUDA, need to be downloaded. The `--frozen` parameter should
 attempt to use the [versions pinned in this project](pixi.lock).
+
+To be on the safe side, [we provide a small verification suite](deployment-test/README.md).
 
 The following command would enter the compute environment:
 
