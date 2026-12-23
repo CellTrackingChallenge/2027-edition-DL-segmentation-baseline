@@ -36,8 +36,16 @@ pixi s -e gpu13 --frozen
 
 ## 3. Test the deployment
 
+From **in**side the environment:
+
 ```bash
-pixi run -e gpu13 python deployment-test/test_cuda_cellpose.py
+python deployment-test/test_cuda_cellpose.py
+```
+
+Or, from **out**side of the environment:
+
+```bash
+pixi run -e gpu13 --frozen python deployment-test/test_cuda_cellpose.py
 ```
 
 The script checks that PyTorch sees CUDA, that the default Cellpose model sits on a GPU, and
